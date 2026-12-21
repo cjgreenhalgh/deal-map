@@ -11,11 +11,11 @@ window.DEAL_MAP_CONFIG = {
   // Firebase > Project settings > Your apps > Deal map > firebaseConfig
   // Replace everything between the { } with what Firebase shows you.
   firebase: {
-    apiKey: "PASTE",
-    authDomain: "PASTE",
-    projectId: "PASTE",
-    storageBucket: "PASTE",
-    messagingSenderId: "PASTE",
-    appId: "PASTE"
+    apiKey: "AIzaSyAyGcT0R9Kj7liJGK_RLrwpz0YI0Y97Shs",
+    authDomain: "deal-map-data.firebaseapp.com",
+    projectId: "deal-map-data",
+    storageBucket: "deal-map-data.firebasestorage.app",
+    messagingSenderId: "564085786782",
+    appId: "1:564085786782:web:822f99b53506eab6a1538f"
   }
 };
