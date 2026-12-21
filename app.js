@@ -98,6 +98,11 @@ async function loadMap() {
     if (google.maps.ColorScheme) opts.colorScheme = google.maps.ColorScheme.FOLLOW_SYSTEM;
     gmap = new Map($('#map'), opts);
     infoWin = new InfoWindow();
+    // put "Fit pins" in Google's own control row so it never covers Map/Satellite
+    const fit = $('#bFit');
+    Object.assign(fit.style, { margin: '10px', background: '#fff', color: '#111', border: '0', borderRadius: '2px', boxShadow: 'rgba(0,0,0,.3) 0 1px 4px -1px', height: '40px', minHeight: '40px', padding: '0 14px', fontSize: '15px', fontWeight: '500', cursor: 'pointer' });
+    gmap.controls[google.maps.ControlPosition.TOP_RIGHT].push(fit);
+    setupParcels(fit.style.cssText);
     try { const { Geocoder } = await google.maps.importLibrary('geocoding'); geocoder = new Geocoder() } catch (e) { geocoder = null }
     gmap.addListener('click', async e => {
       if (ui.picking && e.latLng) { e.stop && e.stop(); placePin(e.latLng.lat(), e.latLng.lng()); return }
@@ -139,6 +144,95 @@ function renderPins() {
     m._k = key; m.addListener('click', () => openProp(id, false));
     pinMarkers.set(id, m);
   }
+}
+
+/* ---------- parcel layer (free state data: Utah and Colorado) ---------- */
+const PARCEL_SRC = [
+  { st: 'UT', label: 'Utah parcels', box: [36.99, -114.06, 42.01, -109.04], max: 2000, idKey: 'PARCEL_ID',
+    url: 'https://services1.arcgis.com/99lidPhWCzftIe9K/ArcGIS/rest/services/Parcels_Utah_LIR/FeatureServer/0',
+    fields: 'PARCEL_ID,COUNTY_NAME,PARCEL_ADD,PARCEL_CITY,TOTAL_MKT_VALUE,LAND_MKT_VALUE,PARCEL_ACRES,PROP_CLASS,HOUSE_CNT,BLDG_SQFT,FLOORS_CNT,BUILT_YR,EFFBUILT_YR,CONST_MATERIAL,CURRENT_ASOF' },
+  { st: 'CO', label: 'Colorado parcels', box: [36.99, -109.06, 41.01, -102.04], max: 1000, idKey: 'parcel_id',
+    url: 'https://gis.colorado.gov/Public/rest/services/Address_and_Parcel/Colorado_Public_Parcels/MapServer/0',
+    fields: 'parcel_id,countyName,situsAdd,sitAddCty,sitAddZip,owner,owner2,ownerAdd,ownAddCty,ownAddStt,ownAddZip,landAcres,zoningCode,zoningDesc,landUseDsc,saleDate,salePrice,apprValTot,asedValTot' }
+];
+const PARCEL_ZOOM = 16;
+let parcelLayer = null, parcelsOn = false, parcelTimer = null, parcelReq = 0;
+function setupParcels(btnCss) {
+  const btn = document.createElement('button'); btn.type = 'button'; btn.textContent = 'Parcels'; btn.style.cssText = btnCss; btn.id = 'bParcels';
+  btn.setAttribute('aria-pressed', 'false');
+  btn.onclick = () => { parcelsOn = !parcelsOn; btn.setAttribute('aria-pressed', String(parcelsOn)); btn.style.background = parcelsOn ? '#ffe600' : '#fff'; if (!parcelsOn) { clearParcels(); parcelNote() } else loadParcels() };
+  gmap.controls[google.maps.ControlPosition.TOP_RIGHT].push(btn);
+  parcelLayer = new google.maps.Data({ map: gmap });
+  parcelLayer.setStyle(f => ({ strokeColor: '#ffd400', strokeWeight: f.getProperty('_hover') ? 3 : 1.4, fillColor: '#ffd400', fillOpacity: f.getProperty('_hover') ? 0.25 : 0.06, clickable: true, zIndex: 1 }));
+  parcelLayer.addListener('mouseover', e => e.feature.setProperty('_hover', true));
+  parcelLayer.addListener('mouseout', e => e.feature.setProperty('_hover', false));
+  parcelLayer.addListener('click', e => { if (ui.picking) { placePin(e.latLng.lat(), e.latLng.lng()); return } showParcel(e.feature, e.latLng) });
+  parcelLayer.addListener('rightclick', e => newProp(e.latLng.lat(), e.latLng.lng()));
+  gmap.addListener('idle', () => { if (!parcelsOn) return; clearTimeout(parcelTimer); parcelTimer = setTimeout(loadParcels, 350) });
+}
+function parcelNote(msg) { $('#mapNote').textContent = msg || 'Search above, click any business, or right-click the map to add a property' }
+function clearParcels() { if (parcelLayer) parcelLayer.forEach(f => parcelLayer.remove(f)) }
+async function loadParcels() {
+  if (!parcelsOn || !gmap) return;
+  if (gmap.getZoom() < PARCEL_ZOOM) { clearParcels(); parcelNote('Zoom in closer to see parcels'); return }
+  const b = gmap.getBounds(); if (!b) return;
+  const ne = b.getNorthEast(), sw = b.getSouthWest(), box = [sw.lat(), sw.lng(), ne.lat(), ne.lng()];
+  const srcs = PARCEL_SRC.filter(s => box[0] < s.box[2] && box[2] > s.box[0] && box[1] < s.box[3] && box[3] > s.box[1]);
+  if (!srcs.length) { clearParcels(); parcelNote('Parcels are available in Utah and Colorado so far'); return }
+  const req = ++parcelReq; parcelNote('Loading parcels…');
+  const got = [];
+  for (const s of srcs) {
+    const q = new URLSearchParams({ where: '1=1', geometry: [box[1], box[0], box[3], box[2]].join(','), geometryType: 'esriGeometryEnvelope', inSR: '4326', spatialRel: 'esriSpatialRelIntersects', outFields: s.fields, outSR: '4326', returnGeometry: 'true', f: 'geojson', resultRecordCount: String(s.max) });
+    try {
+      const r = await fetch(s.url + '/query?' + q); const j = await r.json();
+      if (j.error) throw new Error(j.error.message || 'query failed');
+      (j.features || []).forEach(f => { f.properties = { ...(f.properties || {}), _src: s.st }; got.push(f) });
+    } catch (e) { if (req === parcelReq) parcelNote('Couldn\u2019t load ' + s.label + ' right now'); console.warn(s.label, e) }
+  }
+  if (req !== parcelReq) return;
+  clearParcels(); parcelLayer.addGeoJson({ type: 'FeatureCollection', features: got });
+  parcelNote(got.length ? got.length + ' parcels · click one for county records' : 'No parcel data here (this county may not share it)');
+}
+const pv = (f, k) => { const v = f.getProperty(k); return v == null || v === '' || v === 0 && /YR|CNT/.test(k) ? '' : v };
+const usd = v => { const n = num(v); return n == null || n === 0 ? '' : '$' + Math.round(n).toLocaleString() };
+function parcelFacts(f) {
+  const st = f.getProperty('_src');
+  if (st === 'UT') {
+    const yr = pv(f, 'BUILT_YR'), eff = pv(f, 'EFFBUILT_YR');
+    return { st, id: pv(f, 'PARCEL_ID'), county: pv(f, 'COUNTY_NAME'), address: pv(f, 'PARCEL_ADD'), city: pv(f, 'PARCEL_CITY'), acres: num(pv(f, 'PARCEL_ACRES')), sf: num(pv(f, 'BLDG_SQFT')), yearBuilt: yr, value: num(pv(f, 'TOTAL_MKT_VALUE')),
+      rows: [['Property class', pv(f, 'PROP_CLASS')], ['Year built', yr + (eff && eff !== yr ? ' (effective ' + eff + ')' : '')], ['Building SF', pv(f, 'BLDG_SQFT') ? Number(pv(f, 'BLDG_SQFT')).toLocaleString() : ''], ['Floors', pv(f, 'FLOORS_CNT')], ['Housing units', pv(f, 'HOUSE_CNT')], ['Construction', pv(f, 'CONST_MATERIAL')], ['Acres', pv(f, 'PARCEL_ACRES') ? Number(pv(f, 'PARCEL_ACRES')).toFixed(2) : ''], ['Market value', usd(pv(f, 'TOTAL_MKT_VALUE'))], ['Land value', usd(pv(f, 'LAND_MKT_VALUE'))], ['Parcel ID', pv(f, 'PARCEL_ID')]],
+      flags: [] };
+  }
+  const own = [pv(f, 'owner'), pv(f, 'owner2')].filter(Boolean).join(' & '), ownSt = String(pv(f, 'ownAddStt') || '').toUpperCase(), ownCity = String(pv(f, 'ownAddCty') || ''), siteCity = String(pv(f, 'sitAddCty') || '');
+  const flags = [];
+  if (ownSt && !/^(CO|COLORADO)$/.test(ownSt)) flags.push('Out-of-state owner');
+  else if (ownCity && siteCity && ownCity.toLowerCase() !== siteCity.toLowerCase()) flags.push('Owner lives elsewhere');
+  const mail = [pv(f, 'ownerAdd'), [ownCity, [ownSt, pv(f, 'ownAddZip')].filter(Boolean).join(' ')].filter(Boolean).join(', ')].filter(Boolean).join(', ');
+  return { st, id: pv(f, 'parcel_id'), county: pv(f, 'countyName'), address: pv(f, 'situsAdd'), city: siteCity, zip: pv(f, 'sitAddZip'), acres: num(pv(f, 'landAcres')), value: num(pv(f, 'apprValTot')), owner: own, ownerMail: mail, lastSale: [pv(f, 'saleDate'), usd(pv(f, 'salePrice'))].filter(Boolean).join(' · '),
+    rows: [['Owner', own], ['Owner mailing', mail], ['Land use', pv(f, 'landUseDsc')], ['Zoning', [pv(f, 'zoningCode'), pv(f, 'zoningDesc')].filter(Boolean).join(' · ')], ['Acres', pv(f, 'landAcres') ? Number(pv(f, 'landAcres')).toFixed(2) : ''], ['Last sale', [pv(f, 'saleDate'), usd(pv(f, 'salePrice'))].filter(Boolean).join(' · ')], ['Appraised value', usd(pv(f, 'apprValTot'))], ['Assessed value', usd(pv(f, 'asedValTot'))], ['Parcel ID', pv(f, 'parcel_id')]],
+    flags };
+}
+function showParcel(f, latLng) {
+  const x = parcelFacts(f), lat = latLng.lat(), lng = latLng.lng();
+  const el = document.createElement('div'); el.className = 'iw'; el.style.maxWidth = '300px';
+  const b = document.createElement('b'); b.textContent = x.address || 'Parcel ' + (x.id || ''); el.appendChild(b);
+  const sm = document.createElement('small'); sm.textContent = [x.city, x.county ? x.county + ' County' : '', x.st].filter(Boolean).join(', '); el.appendChild(sm);
+  if (x.flags.length) { const fl = document.createElement('div'); fl.textContent = x.flags.join(' · '); Object.assign(fl.style, { background: '#ffe600', color: '#111', padding: '2px 6px', fontSize: '13px', fontWeight: '600', margin: '0 0 6px', display: 'inline-block' }); el.appendChild(fl) }
+  const dl = document.createElement('div'); Object.assign(dl.style, { display: 'grid', gridTemplateColumns: 'auto 1fr', gap: '2px 10px', fontSize: '13.5px', margin: '0 0 8px' });
+  for (const [k, v] of x.rows) { if (!v) continue; const a = document.createElement('span'); a.textContent = k; a.style.color = '#666'; const c = document.createElement('span'); c.textContent = v; c.style.overflowWrap = 'anywhere'; dl.append(a, c) }
+  el.appendChild(dl);
+  const dupe = nearDupe(lat, lng);
+  const btn = document.createElement('button'); btn.type = 'button';
+  if (dupe) { btn.textContent = 'Open ' + dupe.name; btn.onclick = () => { infoWin.close(); openProp(dupe.id, true) } }
+  else btn.textContent = 'Add to Deal map', btn.onclick = () => {
+    infoWin.close();
+    const tags = [...x.flags]; if (x.yearBuilt && +x.yearBuilt < 1990) tags.push('Built before 1990');
+    ui.draft = { stage: 'Lead', name: x.address || 'Parcel ' + x.id, address: x.address || '', city: x.city || '', state: x.st, zip: x.zip || '', county: String(x.county || '').replace(/ County$/i, ''), lat, lng, acres: x.acres, sf: x.sf || null, tags, source: x.st === 'UT' ? 'Utah parcel records' : 'Colorado parcel records',
+      parcel: { id: x.id || '', yearBuilt: x.yearBuilt || '', value: x.value, lastSale: x.lastSale || '', owner: x.owner || '', ownerMail: x.ownerMail || '', asOf: today() } };
+    ui.tab = 'props'; go('pform'); showTmp(lat, lng);
+  };
+  el.appendChild(btn);
+  infoWin.setContent(el); infoWin.setPosition(latLng); infoWin.open({ map: gmap });
 }
 
 /* place search on the map */
@@ -256,7 +350,7 @@ function propHTML() {
   const web = https(p.website), addr = [p.address, [p.city, [p.state, p.zip].filter(Boolean).join(' ')].filter(Boolean).join(', ')].filter(Boolean).join(', ');
   const gm = gmUrl(p) || (addr ? 'https://www.google.com/maps/search/?api=1&query=' + encodeURIComponent(addr) : null), sv = svUrl(p);
   const links = [gm ? '<a href="' + esc(gm) + '" target="_blank" rel="noopener">Google Maps</a>' : '', sv ? '<a href="' + esc(sv) + '" target="_blank" rel="noopener">Street View</a>' : ''].filter(Boolean).join(' · ');
-  const kv = [['Type', esc(p.type)], ['County', esc(p.county ? p.county + (p.state ? ', ' + p.state : '') : '')], ['Phone', esc(p.phone)], ['Website', web ? '<a href="' + esc(web) + '" target="_blank" rel="noopener">' + esc(p.website) + '</a>' : esc(p.website)], ['Acres', p.acres != null ? esc(p.acres) : ''], ['Building SF', p.sf != null ? esc(Number(p.sf).toLocaleString()) : ''], ['Price', esc(money(p.price))], ['Follow-up', p.followUp ? '<span class="' + (isDue(p) ? 'due' : '') + '">' + esc(fmtDate(p.followUp)) + '</span>' : ''], ['Source', esc(p.source)], ['Tags', (p.tags || []).length ? '<span class="tags">' + p.tags.map(t => '<span>' + esc(t) + '</span>').join('') + '</span>' : ''], ['Open in', links]].filter(x => x[1]);
+  const kv = [['Type', esc(p.type)], ['County', esc(p.county ? p.county + (p.state ? ', ' + p.state : '') : '')], ['Phone', esc(p.phone)], ['Website', web ? '<a href="' + esc(web) + '" target="_blank" rel="noopener">' + esc(p.website) + '</a>' : esc(p.website)], ['Acres', p.acres != null ? esc(p.acres) : ''], ['Building SF', p.sf != null ? esc(Number(p.sf).toLocaleString()) : ''], ['Price', esc(money(p.price))], ['Follow-up', p.followUp ? '<span class="' + (isDue(p) ? 'due' : '') + '">' + esc(fmtDate(p.followUp)) + '</span>' : ''], ['Parcel ID', esc(p.parcel && p.parcel.id)], ['Year built', esc(p.parcel && p.parcel.yearBuilt)], ['County value', esc(p.parcel && p.parcel.value ? money(p.parcel.value) : '')], ['Last sale', esc(p.parcel && p.parcel.lastSale)], ['Source', esc(p.source)], ['Tags', (p.tags || []).length ? '<span class="tags">' + p.tags.map(t => '<span>' + esc(t) + '</span>').join('') + '</span>' : ''], ['Open in', links]].filter(x => x[1]);
   const linked = (p.contactIds || []).map(i => C.get(i)).filter(Boolean);
   const others = [...C.values()].filter(c => !(p.contactIds || []).includes(c.id)).sort((a, b) => (a.name || a.company || '').localeCompare(b.name || b.company || ''));
   return '<button class="lnk back" type="button" data-act="back">← All properties</button>' +
@@ -387,7 +481,15 @@ body.addEventListener('click', async e => {
     const d = ui.draft || {}; const name = $('#fName').value.trim(); if (!name) { status('Give the property a name.', 'err'); $('#fName').focus(); return }
     const now = new Date().toISOString();
     const p = { ...d, id: d.id || rid('p'), name, stage: $('#fStage').value, type: $('#fTypeIn').value.trim(), address: $('#fAddr').value.trim(), city: $('#fCity').value.trim(), state: $('#fState').value.trim().toUpperCase(), zip: $('#fZip').value.trim(), county: $('#fCounty').value.trim(), lat: num($('#fLat').value), lng: num($('#fLng').value), phone: $('#fPhone').value.trim(), website: $('#fWeb').value.trim(), acres: num($('#fAcres').value), sf: num($('#fSf').value), price: num($('#fPrice').value), followUp: $('#fFollow').value, tags: tagsOf($('#fTags').value), source: $('#fSource').value.trim(), contactIds: d.contactIds || [], createdAt: d.createdAt || now, updatedAt: now };
-    t.disabled = true; try { await put('properties', p); showTmp(null); ui.draft = null; flash('Saved ' + p.name + '.'); openProp(p.id, true) } catch (x) { fail(x); t.disabled = false } return
+    t.disabled = true;
+    try {
+      if (!d.id && d.parcel && d.parcel.owner && !(p.contactIds || []).length) { // new property from a parcel: add the owner as a contact
+        const key = d.parcel.owner.toLowerCase(); let c = [...C.values()].find(x => (x.name || x.company || '').toLowerCase() === key);
+        if (!c) { c = { id: rid('c'), name: '', company: d.parcel.owner, role: 'Owner', phone: '', email: '', address: d.parcel.ownerMail || '', tags: ['From parcel records'], createdAt: now, updatedAt: now }; await put('contacts', c) }
+        p.contactIds = [c.id];
+      }
+      await put('properties', p); showTmp(null); ui.draft = null; flash('Saved ' + p.name + '.'); openProp(p.id, true)
+    } catch (x) { fail(x); t.disabled = false } return
   }
   if (a === 'savec') {
     const d = ui.draft || {}; const name = $('#cName').value.trim(), co = $('#cCo').value.trim(); if (!name && !co) { status('Give the contact a name or company.', 'err'); return }
