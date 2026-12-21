@@ -3,7 +3,7 @@
 // github.io address, and the Firestore rules only let your Gmail in.
 window.DEAL_MAP_CONFIG = {
   // Google Cloud > Keys & Credentials > Maps Platform API Key > Show key
-  googleMapsApiKey: "AizaSyDUv2cVgPAEodJkcnxaJwLqxSjWI36GH14",
+  googleMapsApiKey: "AIzaSyDUv2cVgPAEodJkcnxaJwLqxSjWI36GH14",
 
   // Google Cloud > Map Management > Deal map > Map ID
   mapId: "d6efabc43ab0c61114966ee9",
