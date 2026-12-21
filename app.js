@@ -13,11 +13,12 @@ const TYPES = ['Self Storage', 'Industrial', 'Flex', 'Retail', 'Office', 'Land',
 const ROLES = ['Owner', 'Broker', 'Tenant', 'Lender', 'Attorney', 'Other'];
 const KINDS = ['Call', 'Email', 'Text', 'Meeting', 'Note'];
 
-const P = new Map(), C = new Map(), N = new Map();
-const loaded = { properties: false, contacts: false, notes: false };
+const P = new Map(), C = new Map(), N = new Map(), PR = new Map();
+let OS = {}; // outreach settings: your info and letter templates
+const loaded = { properties: false, contacts: false, notes: false, prospects: false };
 let fdb = null, gmap = null, Marker = null, Pin = null, geocoder = null, infoWin = null, searchMarker = null, tmpPin = null, pending = false;
 const pinMarkers = new Map();
-const ui = { tab: 'props', view: 'list', sel: null, selC: null, sort: 'updated', f: { q: '', stage: '', type: '', tag: '', due: false }, picking: false, imp: null, from: null, draft: null, linkTo: null };
+const ui = { tab: 'props', view: 'list', sel: null, selC: null, sort: 'updated', f: { q: '', stage: '', type: '', tag: '', due: false }, picking: false, imp: null, from: null, draft: null, linkTo: null, osel: new Set(), of: { status: '', due: false }, letterKind: 'first' };
 
 /* ---------- helpers ---------- */
 const today = () => { const d = new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0') };
@@ -64,10 +65,11 @@ $('#bOut').onclick = () => auth && signOut(auth);
 let unsubs = [];
 function startData() {
   if (unsubs.length) return;
-  for (const [col, store] of [['properties', P], ['contacts', C], ['notes', N]]) {
+  unsubs.push(onSnapshot(doc(fdb, 'settings', 'outreach'), d => { OS = d.exists() ? d.data() : {}; if (ui.tab === 'outreach' && ui.view === 'list') renderPanel() }, () => { }));
+  for (const [col, store] of [['properties', P], ['contacts', C], ['notes', N], ['prospects', PR]]) {
     unsubs.push(onSnapshot(collection(fdb, col), s => {
       store.clear(); s.forEach(d => store.set(d.id, { ...d.data(), id: d.id }));
-      loaded[col] = true; refresh();
+      loaded[col] = true; if (col === 'prospects') { renderProspects(); return } refresh();
       if (col === 'properties' && !startData.fitted && P.size && gmap) { startData.fitted = 1; fitPins() }
     }, e => {
       loaded[col] = true;
@@ -103,6 +105,7 @@ async function loadMap() {
     Object.assign(fit.style, { margin: '10px', background: '#fff', color: '#111', border: '0', borderRadius: '2px', boxShadow: 'rgba(0,0,0,.3) 0 1px 4px -1px', height: '40px', minHeight: '40px', padding: '0 14px', fontSize: '15px', fontWeight: '500', cursor: 'pointer' });
     gmap.controls[google.maps.ControlPosition.TOP_RIGHT].push(fit);
     setupParcels(fit.style.cssText);
+    setupProspects(fit.style.cssText);
     try { const { Geocoder } = await google.maps.importLibrary('geocoding'); geocoder = new Geocoder() } catch (e) { geocoder = null }
     gmap.addListener('click', async e => {
       if (ui.picking && e.latLng) { e.stop && e.stop(); placePin(e.latLng.lat(), e.latLng.lng()); return }
@@ -147,10 +150,13 @@ function renderPins() {
 }
 
 /* ---------- parcel layer (free state data: Utah and Colorado) ---------- */
+const UT_COUNTIES = [["Summit",40.548,-111.651,41.252,-110],["SanJuan",36.998,-111.349,38.5,-109.041],["Daggett",40.663,-110,41,-109.048],["Morgan",40.78,-111.877,41.374,-111.224],["Cache",41.369,-112.164,41.999,-111.403],["Davis",40.769,-112.494,41.153,-111.74],["Piute",38.146,-112.519,38.512,-111.766],["Utah",39.777,-112.214,40.577,-110.857],["Sanpete",39.032,-112.017,39.813,-111.249],["Wayne",38.15,-111.848,38.51,-109.885],["Emery",38.5,-111.306,39.704,-109.989],["Garfield",37.536,-112.688,38.154,-109.928],["Beaver",38.147,-114.052,38.573,-112.336],["Iron",37.475,-114.052,38.149,-112.465],["BoxElder",41,-114.041,42.001,-111.877],["Uintah",39.462,-110.039,40.859,-109.048],["Washington",37,-114.052,37.618,-112.9],["Duchesne",39.806,-110.904,40.834,-109.978],["Juab",39.315,-114.048,40.011,-111.586],["Millard",38.573,-114.052,39.554,-112.013],["Sevier",38.502,-112.519,39.046,-111.299],["Tooele",39.904,-114.048,41.077,-112.146],["Carbon",39.469,-111.249,39.813,-109.885],["Grand",38.5,-110.161,39.498,-109.052],["Rich",41.143,-111.511,42.002,-111.044],["Wasatch",39.9,-111.622,40.691,-110.893],["SaltLake",40.414,-112.261,40.922,-111.554],["Weber",41.077,-112.494,41.426,-111.421],["Kane",37,-112.9,37.543,-110.646]];
 const PARCEL_SRC = [
-  { st: 'UT', label: 'Utah parcels', box: [36.99, -114.06, 42.01, -109.04], max: 2000, idKey: 'PARCEL_ID',
-    url: 'https://services1.arcgis.com/99lidPhWCzftIe9K/ArcGIS/rest/services/Parcels_Utah_LIR/FeatureServer/0',
-    fields: 'PARCEL_ID,COUNTY_NAME,PARCEL_ADD,PARCEL_CITY,TOTAL_MKT_VALUE,LAND_MKT_VALUE,PARCEL_ACRES,PROP_CLASS,HOUSE_CNT,BLDG_SQFT,FLOORS_CNT,BUILT_YR,EFFBUILT_YR,CONST_MATERIAL,CURRENT_ASOF' },
+  // Utah publishes one service per county (Parcels_<County>_LIR, with tax-roll details);
+  // if a county has no _LIR service, its basic Parcels_<County> layer (lines, ID, address) is used.
+  ...UT_COUNTIES.map(([n, s, w, nn, e]) => ({ st: 'UT', label: n + ' County parcels', box: [s, w, nn, e], max: 2000, fields: '*',
+    url: 'https://services1.arcgis.com/99lidPhWCzftIe9K/ArcGIS/rest/services/Parcels_' + n + '_LIR/FeatureServer/0',
+    fallback: 'https://services1.arcgis.com/99lidPhWCzftIe9K/ArcGIS/rest/services/Parcels_' + n + '/FeatureServer/0' })),
   { st: 'CO', label: 'Colorado parcels', box: [36.99, -109.06, 41.01, -102.04], max: 1000, idKey: 'parcel_id',
     url: 'https://gis.colorado.gov/Public/rest/services/Address_and_Parcel/Colorado_Public_Parcels/MapServer/0',
     fields: 'parcel_id,countyName,situsAdd,sitAddCty,sitAddZip,owner,owner2,ownerAdd,ownAddCty,ownAddStt,ownAddZip,landAcres,zoningCode,zoningDesc,landUseDsc,saleDate,salePrice,apprValTot,asedValTot' }
@@ -183,11 +189,16 @@ async function loadParcels() {
   const got = [];
   for (const s of srcs) {
     const q = new URLSearchParams({ where: '1=1', geometry: [box[1], box[0], box[3], box[2]].join(','), geometryType: 'esriGeometryEnvelope', inSR: '4326', spatialRel: 'esriSpatialRelIntersects', outFields: s.fields, outSR: '4326', returnGeometry: 'true', f: 'geojson', resultRecordCount: String(s.max) });
-    try {
-      const r = await fetch(s.url + '/query?' + q); const j = await r.json();
-      if (j.error) throw new Error(j.error.message || 'query failed');
-      (j.features || []).forEach(f => { f.properties = { ...(f.properties || {}), _src: s.st }; got.push(f) });
-    } catch (e) { if (req === parcelReq) parcelNote('Couldn\u2019t load ' + s.label + ' right now'); console.warn(s.label, e) }
+    let ok = false;
+    for (const u of [s.url, s.fallback].filter(Boolean)) {
+      try {
+        const r = await fetch(u + '/query?' + q); const j = await r.json();
+        if (j.error) throw new Error(j.error.message || 'query failed');
+        (j.features || []).forEach(f => { f.properties = { ...(f.properties || {}), _src: s.st }; got.push(f) });
+        ok = true; break;
+      } catch (e) { console.warn(s.label, u, e) }
+    }
+    if (!ok && req === parcelReq) parcelNote('Couldn\u2019t load ' + s.label + ' right now');
   }
   if (req !== parcelReq) return;
   clearParcels(); parcelLayer.addGeoJson({ type: 'FeatureCollection', features: got });
@@ -199,7 +210,7 @@ function parcelFacts(f) {
   const st = f.getProperty('_src');
   if (st === 'UT') {
     const yr = pv(f, 'BUILT_YR'), eff = pv(f, 'EFFBUILT_YR');
-    return { st, id: pv(f, 'PARCEL_ID'), county: pv(f, 'COUNTY_NAME'), address: pv(f, 'PARCEL_ADD'), city: pv(f, 'PARCEL_CITY'), acres: num(pv(f, 'PARCEL_ACRES')), sf: num(pv(f, 'BLDG_SQFT')), yearBuilt: yr, value: num(pv(f, 'TOTAL_MKT_VALUE')),
+    return { st, id: pv(f, 'PARCEL_ID'), county: pv(f, 'COUNTY_NAME') || pv(f, 'County'), address: pv(f, 'PARCEL_ADD'), city: pv(f, 'PARCEL_CITY'), acres: num(pv(f, 'PARCEL_ACRES')), sf: num(pv(f, 'BLDG_SQFT')), yearBuilt: yr, value: num(pv(f, 'TOTAL_MKT_VALUE')),
       rows: [['Property class', pv(f, 'PROP_CLASS')], ['Year built', yr + (eff && eff !== yr ? ' (effective ' + eff + ')' : '')], ['Building SF', pv(f, 'BLDG_SQFT') ? Number(pv(f, 'BLDG_SQFT')).toLocaleString() : ''], ['Floors', pv(f, 'FLOORS_CNT')], ['Housing units', pv(f, 'HOUSE_CNT')], ['Construction', pv(f, 'CONST_MATERIAL')], ['Acres', pv(f, 'PARCEL_ACRES') ? Number(pv(f, 'PARCEL_ACRES')).toFixed(2) : ''], ['Market value', usd(pv(f, 'TOTAL_MKT_VALUE'))], ['Land value', usd(pv(f, 'LAND_MKT_VALUE'))], ['Parcel ID', pv(f, 'PARCEL_ID')]],
       flags: [] };
   }
@@ -315,12 +326,12 @@ function renderSum() {
 const body = $('#pbody');
 function renderPanel(force) {
   const a = document.activeElement;
-  if (!force && ['pform', 'cform', 'import'].includes(ui.view)) return;
+  if (!force && ['pform', 'cform', 'import', 'letters', 'loi', 'osettings'].includes(ui.view)) return;
   if (!force && a && body.contains(a) && /INPUT|TEXTAREA|SELECT/.test(a.tagName)) { pending = true; return }
   pending = false;
-  $('#tProps').classList.toggle('on', ui.tab === 'props'); $('#tCons').classList.toggle('on', ui.tab === 'contacts');
+  $('#tProps').classList.toggle('on', ui.tab === 'props'); $('#tCons').classList.toggle('on', ui.tab === 'contacts'); $('#tOut').classList.toggle('on', ui.tab === 'outreach');
   const v = ui.view;
-  body.innerHTML = v === 'prop' ? propHTML() : v === 'contact' ? contactHTML() : v === 'pform' ? pformHTML() : v === 'cform' ? cformHTML() : v === 'import' ? importHTML() : ui.tab === 'contacts' ? clistHTML() : plistHTML();
+  body.innerHTML = v === 'prop' ? propHTML() : v === 'contact' ? contactHTML() : v === 'pform' ? pformHTML() : v === 'cform' ? cformHTML() : v === 'import' ? importHTML() : v === 'letters' ? lettersHTML() : v === 'loi' ? loiHTML() : v === 'osettings' ? osettingsHTML() : ui.tab === 'contacts' ? clistHTML() : ui.tab === 'outreach' ? outHTML() : plistHTML();
   if (v === 'pform') wirePform();
 }
 body.addEventListener('focusout', () => setTimeout(() => { if (pending && !(body.contains(document.activeElement) && /INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName))) renderPanel() }, 0));
@@ -350,7 +361,7 @@ function propHTML() {
   const web = https(p.website), addr = [p.address, [p.city, [p.state, p.zip].filter(Boolean).join(' ')].filter(Boolean).join(', ')].filter(Boolean).join(', ');
   const gm = gmUrl(p) || (addr ? 'https://www.google.com/maps/search/?api=1&query=' + encodeURIComponent(addr) : null), sv = svUrl(p);
   const links = [gm ? '<a href="' + esc(gm) + '" target="_blank" rel="noopener">Google Maps</a>' : '', sv ? '<a href="' + esc(sv) + '" target="_blank" rel="noopener">Street View</a>' : ''].filter(Boolean).join(' · ');
-  const kv = [['Type', esc(p.type)], ['County', esc(p.county ? p.county + (p.state ? ', ' + p.state : '') : '')], ['Phone', esc(p.phone)], ['Website', web ? '<a href="' + esc(web) + '" target="_blank" rel="noopener">' + esc(p.website) + '</a>' : esc(p.website)], ['Acres', p.acres != null ? esc(p.acres) : ''], ['Building SF', p.sf != null ? esc(Number(p.sf).toLocaleString()) : ''], ['Price', esc(money(p.price))], ['Follow-up', p.followUp ? '<span class="' + (isDue(p) ? 'due' : '') + '">' + esc(fmtDate(p.followUp)) + '</span>' : ''], ['Parcel ID', esc(p.parcel && p.parcel.id)], ['Year built', esc(p.parcel && p.parcel.yearBuilt)], ['County value', esc(p.parcel && p.parcel.value ? money(p.parcel.value) : '')], ['Last sale', esc(p.parcel && p.parcel.lastSale)], ['Source', esc(p.source)], ['Tags', (p.tags || []).length ? '<span class="tags">' + p.tags.map(t => '<span>' + esc(t) + '</span>').join('') + '</span>' : ''], ['Open in', links]].filter(x => x[1]);
+  const kv = [['Type', esc(p.type)], ['County', esc(p.county ? p.county + (p.state ? ', ' + p.state : '') : '')], ['Phone', esc(p.phone)], ['Website', web ? '<a href="' + esc(web) + '" target="_blank" rel="noopener">' + esc(p.website) + '</a>' : esc(p.website)], ['Units', p.units != null ? esc(p.units) : ''], ['Acres', p.acres != null ? esc(p.acres) : ''], ['Building SF', p.sf != null ? esc(Number(p.sf).toLocaleString()) : ''], ['Price', esc(money(p.price))], ['Follow-up', p.followUp ? '<span class="' + (isDue(p) ? 'due' : '') + '">' + esc(fmtDate(p.followUp)) + '</span>' : ''], ['Parcel ID', esc(p.parcel && p.parcel.id)], ['Year built', esc(p.parcel && p.parcel.yearBuilt)], ['County value', esc(p.parcel && p.parcel.value ? money(p.parcel.value) : '')], ['Last sale', esc(p.parcel && p.parcel.lastSale)], ['Source', esc(p.source)], ['Tags', (p.tags || []).length ? '<span class="tags">' + p.tags.map(t => '<span>' + esc(t) + '</span>').join('') + '</span>' : ''], ['Open in', links]].filter(x => x[1]);
   const linked = (p.contactIds || []).map(i => C.get(i)).filter(Boolean);
   const others = [...C.values()].filter(c => !(p.contactIds || []).includes(c.id)).sort((a, b) => (a.name || a.company || '').localeCompare(b.name || b.company || ''));
   return '<button class="lnk back" type="button" data-act="back">← All properties</button>' +
@@ -359,6 +370,7 @@ function propHTML() {
     '<dl class="kv">' + kv.map(([k, v]) => '<dt>' + k + '</dt><dd>' + v + '</dd>').join('') + '</dl>' +
     '<h3>Contacts</h3>' + (linked.length ? linked.map(c => '<div class="cl"><span><button class="lnk" type="button" data-c="' + esc(c.id) + '" style="padding:0;min-height:0;font-weight:600">' + esc(c.name || c.company) + '</button><small>' + esc([c.role, c.phone, c.email].filter(Boolean).join(' · ')) + '</small></span><button class="lnk" type="button" data-unlink="' + esc(c.id) + '">Unlink</button></div>').join('') : '<p class="hint">No contacts linked.</p>') +
     '<div class="inl">' + (others.length ? '<select id="linkSel" aria-label="Contact to link"><option value="">Link an existing contact…</option>' + others.map(c => '<option value="' + esc(c.id) + '">' + esc(c.name || c.company) + (c.name && c.company ? ' (' + esc(c.company) + ')' : '') + '</option>').join('') + '</select><button type="button" data-act="link">Link</button>' : '') + '<button type="button" data-act="newcon">New contact</button></div>' +
+    outreachSectionHTML(p) +
     '<h3>Activity</h3>' + noteForm(true) + notesHTML(notesOf('pid', p.id)) +
     '<h3>Remove</h3><button class="danger" type="button" data-act="delp">Delete this property</button>';
 }
@@ -388,7 +400,7 @@ function pformHTML() {
     F('fLat', 'Latitude', p.lat, 'number') + F('fLng', 'Longitude', p.lng, 'number') +
     F('fPaste', 'Paste Google Maps link or coordinates', '', 'text', { full: 1, ph: '41.6816, -111.823' }) +
     '<div class="full inl" style="margin-top:0"><button type="button" id="bPick">Pick on map</button></div><div class="full" id="dupe"></div>' +
-    F('fPhone', 'Phone', p.phone, 'tel') + F('fWeb', 'Website', p.website, 'url') + F('fAcres', 'Acres', p.acres, 'number') + F('fSf', 'Building SF', p.sf, 'number') + F('fPrice', 'Price ($)', p.price, 'number') + F('fFollow', 'Follow-up date', p.followUp, 'date') +
+    F('fPhone', 'Phone', p.phone, 'tel') + F('fWeb', 'Website', p.website, 'url') + F('fUnits', 'Units', p.units, 'number') + F('fAcres', 'Acres', p.acres, 'number') + F('fSf', 'Building SF', p.sf, 'number') + F('fPrice', 'Price ($)', p.price, 'number') + F('fFollow', 'Follow-up date', p.followUp, 'date') +
     F('fTags', 'Tags (comma separated)', (p.tags || []).join(', '), 'text', { full: 1, ph: 'Cache Valley, off-market' }) + F('fSource', 'Source', p.source, 'text', { full: 1, ph: 'Drive-by, broker, scan…' }) +
     '</div><div class="acts"><button class="pri" type="button" data-act="savep">Save property</button><button type="button" data-act="cancel">Cancel</button></div></div>';
 }
@@ -436,12 +448,16 @@ function openProp(id, fly) { ui.sel = id; ui.tab = 'props'; ui.from = null; rend
 function openContact(id) { ui.from = ui.view === 'prop' ? ui.sel : null; ui.selC = id; go('contact') }
 function newProp(la, ln) { ui.draft = { stage: 'Lead' }; ui.tab = 'props'; go('pform'); if (la != null) placePin(la, ln) }
 function cancelForm() {
+  if (ui.view === 'letters') { if (ui.letterBack === 'prop') go('prop'); else { ui.tab = 'outreach'; go('list') } return }
+  if (ui.view === 'loi') { go('prop'); return }
+  if (ui.view === 'osettings') { ui.tab = 'outreach'; go('list'); return }
   showTmp(null); ui.picking = false; status(''); const d = ui.draft; ui.draft = null; ui.imp = null;
   if (ui.view === 'cform') { if (d && d.id) { ui.selC = d.id; go('contact') } else if (ui.linkTo) { ui.sel = ui.linkTo; ui.linkTo = null; go('prop') } else go('list') }
   else if (ui.view === 'pform' && d && d.id) { ui.sel = d.id; go('prop') } else go('list')
 }
 $('#tProps').onclick = () => { ui.tab = 'props'; go('list') };
 $('#tCons').onclick = () => { ui.tab = 'contacts'; go('list') };
+$('#tOut').onclick = () => { ui.tab = 'outreach'; go('list') };
 $('#bAdd').onclick = () => newProp();
 $('#bContact').onclick = () => { ui.linkTo = null; ui.draft = { role: 'Owner' }; go('cform') };
 $('#bImport').onclick = () => $('#file').click();
@@ -480,7 +496,7 @@ body.addEventListener('click', async e => {
   if (a === 'savep') {
     const d = ui.draft || {}; const name = $('#fName').value.trim(); if (!name) { status('Give the property a name.', 'err'); $('#fName').focus(); return }
     const now = new Date().toISOString();
-    const p = { ...d, id: d.id || rid('p'), name, stage: $('#fStage').value, type: $('#fTypeIn').value.trim(), address: $('#fAddr').value.trim(), city: $('#fCity').value.trim(), state: $('#fState').value.trim().toUpperCase(), zip: $('#fZip').value.trim(), county: $('#fCounty').value.trim(), lat: num($('#fLat').value), lng: num($('#fLng').value), phone: $('#fPhone').value.trim(), website: $('#fWeb').value.trim(), acres: num($('#fAcres').value), sf: num($('#fSf').value), price: num($('#fPrice').value), followUp: $('#fFollow').value, tags: tagsOf($('#fTags').value), source: $('#fSource').value.trim(), contactIds: d.contactIds || [], createdAt: d.createdAt || now, updatedAt: now };
+    const p = { ...d, id: d.id || rid('p'), name, stage: $('#fStage').value, type: $('#fTypeIn').value.trim(), address: $('#fAddr').value.trim(), city: $('#fCity').value.trim(), state: $('#fState').value.trim().toUpperCase(), zip: $('#fZip').value.trim(), county: $('#fCounty').value.trim(), lat: num($('#fLat').value), lng: num($('#fLng').value), phone: $('#fPhone').value.trim(), website: $('#fWeb').value.trim(), units: num($('#fUnits').value), acres: num($('#fAcres').value), sf: num($('#fSf').value), price: num($('#fPrice').value), followUp: $('#fFollow').value, tags: tagsOf($('#fTags').value), source: $('#fSource').value.trim(), contactIds: d.contactIds || [], createdAt: d.createdAt || now, updatedAt: now };
     t.disabled = true;
     try {
       if (!d.id && d.parcel && d.parcel.owner && !(p.contactIds || []).length) { // new property from a parcel: add the owner as a contact
@@ -488,7 +504,9 @@ body.addEventListener('click', async e => {
         if (!c) { c = { id: rid('c'), name: '', company: d.parcel.owner, role: 'Owner', phone: '', email: '', address: d.parcel.ownerMail || '', tags: ['From parcel records'], createdAt: now, updatedAt: now }; await put('contacts', c) }
         p.contactIds = [c.id];
       }
-      await put('properties', p); showTmp(null); ui.draft = null; flash('Saved ' + p.name + '.'); openProp(p.id, true)
+      await put('properties', p);
+      if (!d.id && d.prospectId) await setDoc(doc(fdb, 'prospects', d.prospectId), { status: 'added', propertyId: p.id }, { merge: true });
+      showTmp(null); ui.draft = null; flash('Saved ' + p.name + '.'); openProp(p.id, true)
     } catch (x) { fail(x); t.disabled = false } return
   }
   if (a === 'savec') {
@@ -498,6 +516,7 @@ body.addEventListener('click', async e => {
     try { await put('contacts', c); if (ui.linkTo && P.get(ui.linkTo)) { const p = { ...P.get(ui.linkTo) }; p.contactIds = [...new Set([...(p.contactIds || []), c.id])]; p.updatedAt = now; await put('properties', p); ui.sel = ui.linkTo; ui.linkTo = null; ui.draft = null; go('prop') } else { ui.draft = null; ui.selC = c.id; ui.tab = 'contacts'; go('contact') } } catch (x) { fail(x); t.disabled = false } return
   }
   if (a === 'doimport') { runImport(t); return }
+  if (await outreachAction(a, t)) return;
 });
 body.addEventListener('change', async e => {
   if (e.target.id === 'sort') { ui.sort = e.target.value; renderPanel(true); return }
@@ -593,6 +612,269 @@ $('#bExport').onclick = () => {
   const isC = ui.tab === 'contacts', data = isC ? consCSV() : propsCSV(), name = (isC ? 'contacts' : 'properties') + '-' + today() + '.csv';
   const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([data], { type: 'text/csv' })); a.download = name; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 2000);
 };
+
+/* ---------- prospects layer (Utah small-multifamily parcel scan) ---------- */
+let prospectLayer = null, prospectsOn = false, prospectBtn = null;
+function setupProspects(btnCss) {
+  prospectBtn = document.createElement('button'); prospectBtn.type = 'button'; prospectBtn.style.cssText = btnCss; prospectBtn.id = 'bProspects';
+  prospectBtn.onclick = () => { prospectsOn = !prospectsOn; renderProspects() };
+  gmap.controls[google.maps.ControlPosition.TOP_RIGHT].push(prospectBtn);
+  prospectLayer = new google.maps.Data();
+  prospectLayer.setStyle({ icon: { path: google.maps.SymbolPath.CIRCLE, scale: 5.5, fillColor: '#7b4fd6', fillOpacity: 0.95, strokeColor: '#ffffff', strokeWeight: 1.5 } });
+  prospectLayer.addListener('click', e => { if (ui.picking) { placePin(e.latLng.lat(), e.latLng.lng()); return } showProspect(e.feature.getId(), e.latLng) });
+  renderProspects();
+}
+const openProspects = () => [...PR.values()].filter(x => x.status !== 'dismissed' && x.status !== 'added' && typeof x.lat === 'number');
+function renderProspects() {
+  if (!prospectBtn || !prospectLayer) return;
+  const list = openProspects();
+  prospectBtn.textContent = 'Prospects' + (list.length ? ' (' + list.length.toLocaleString() + ')' : '');
+  prospectBtn.style.background = prospectsOn ? '#e9ddff' : '#fff';
+  prospectBtn.setAttribute('aria-pressed', String(prospectsOn));
+  prospectLayer.forEach(f => prospectLayer.remove(f));
+  if (!prospectsOn) { prospectLayer.setMap(null); return }
+  for (const x of list) prospectLayer.add({ id: x.id, geometry: new google.maps.Data.Point({ lat: x.lat, lng: x.lng }) });
+  prospectLayer.setMap(gmap);
+}
+function showProspect(id, latLng) {
+  const x = PR.get(id); if (!x) return;
+  const el = document.createElement('div'); el.className = 'iw'; el.style.maxWidth = '300px';
+  const b = document.createElement('b'); b.textContent = x.address || 'Parcel ' + x.parcelId; el.appendChild(b);
+  const sm = document.createElement('small'); sm.textContent = [x.city, (x.county || '').replace(/([a-z])([A-Z])/g, '$1 $2') + ' County', 'UT'].filter(Boolean).join(', '); el.appendChild(sm);
+  const tag = document.createElement('div'); tag.textContent = x.units + ' units · built ' + (x.yearBuilt || '?');
+  Object.assign(tag.style, { background: '#e9ddff', color: '#2a1260', padding: '2px 6px', fontSize: '13px', fontWeight: '600', margin: '0 0 6px', display: 'inline-block' }); el.appendChild(tag);
+  const dl = document.createElement('div'); Object.assign(dl.style, { display: 'grid', gridTemplateColumns: 'auto 1fr', gap: '2px 10px', fontSize: '13.5px', margin: '0 0 8px' });
+  const rows = [['County value', usd(x.value)], ['Value per unit', usd(x.valuePerUnit)], ['Building SF', x.sf ? Number(x.sf).toLocaleString() : ''], ['Effective year', x.effYearBuilt && x.effYearBuilt !== x.yearBuilt ? x.effYearBuilt : ''], ['Floors', x.floors || ''], ['Acres', x.acres ? Number(x.acres).toFixed(2) : ''], ['Class', x.propClass], ['Construction', x.construction], ['Parcel ID', x.parcelId]];
+  for (const [k, v] of rows) { if (!v) continue; const a = document.createElement('span'); a.textContent = k; a.style.color = '#666'; const c = document.createElement('span'); c.textContent = v; dl.append(a, c) }
+  el.appendChild(dl);
+  const look = document.createElement('a'); look.target = '_blank'; look.rel = 'noopener'; look.textContent = 'Look up the owner';
+  look.href = 'https://www.google.com/search?q=' + encodeURIComponent((x.county || '').replace(/([a-z])([A-Z])/g, '$1 $2') + ' County Utah assessor parcel ' + x.parcelId);
+  Object.assign(look.style, { display: 'block', fontSize: '13.5px', margin: '0 0 8px' }); el.appendChild(look);
+  const row = document.createElement('div'); row.style.display = 'flex'; row.style.gap = '6px';
+  const add = document.createElement('button'); add.type = 'button'; add.textContent = 'Add to Deal map';
+  add.onclick = () => {
+    infoWin.close();
+    ui.draft = { stage: 'Lead', name: x.address || 'Parcel ' + x.parcelId, address: x.address || '', city: x.city || '', state: 'UT', county: (x.county || '').replace(/([a-z])([A-Z])/g, '$1 $2'), lat: x.lat, lng: x.lng, type: 'Multifamily', units: x.units, sf: x.sf || null, acres: x.acres || null,
+      tags: ['Small MF', 'Parcel scan'], source: 'Utah parcel scan', parcel: { id: x.parcelId, yearBuilt: x.yearBuilt || '', value: x.value || null, lastSale: '', owner: '', ownerMail: '', asOf: today() }, prospectId: x.id };
+    ui.tab = 'props'; go('pform'); showTmp(x.lat, x.lng);
+  };
+  const no = document.createElement('button'); no.type = 'button'; no.textContent = 'Not interested';
+  Object.assign(no.style, { background: '#fff', color: '#111', borderColor: '#bbb' });
+  no.onclick = async () => { infoWin.close(); try { await setDoc(doc(fdb, 'prospects', x.id), { status: 'dismissed' }, { merge: true }) } catch (e) { fail(e) } };
+  row.append(add, no); el.appendChild(row);
+  infoWin.setContent(el); infoWin.setPosition(latLng || { lat: x.lat, lng: x.lng }); infoWin.open({ map: gmap });
+}
+
+/* ---------- outreach: tracker, letters, LOI, mailing list ---------- */
+const OSTAT = ['Not contacted', 'Letter sent', 'Following up', 'Responded', 'Interested', 'Offer sent', 'Not now', 'Not interested', 'Do not contact'];
+const NO_MAIL = ['Not interested', 'Do not contact'];
+const ostat = p => (p.outreach && p.outreach.status) || 'Not contacted';
+const owner = p => (p.contactIds || []).map(i => C.get(i)).find(c => c && (c.role || 'Owner') === 'Owner') || (p.contactIds || []).map(i => C.get(i)).find(Boolean) || null;
+const addDays = (n) => { const d = new Date(); d.setDate(d.getDate() + n); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0') };
+const touchDue = p => p.outreach && p.outreach.nextTouch && p.outreach.nextTouch <= today() && !NO_MAIL.includes(ostat(p));
+function splitAddr(a) {
+  const s = String(a || '').trim(); const m = s.match(/^(.*?),\s*([^,]+?),?\s+([A-Za-z]{2})\.?\s+(\d{5}(?:-\d{4})?)\s*(?:,?\s*(USA|United States))?$/);
+  if (m) return { street: m[1].trim(), city: m[2].trim(), state: m[3].toUpperCase(), zip: m[4] };
+  const i = s.indexOf(','); return i > 0 ? { street: s.slice(0, i).trim(), city: s.slice(i + 1).trim(), state: '', zip: '' } : { street: s, city: '', state: '', zip: '' };
+}
+const DEFAULT_LETTER = `{{date}}
+
+{{owner_name}}
+{{owner_mailing}}
+
+Re: {{property_address}}, {{property_city}}
+
+Dear {{owner_greeting}},
+
+My name is {{your_name}}, and I'm a local real estate investor based in {{your_city}}. I'm writing because I'm interested in buying your property at {{property_address}}.
+
+If you have ever thought about selling, I would like to talk. Buying directly from me means no listing commissions, a timeline that works for you, and I'm comfortable purchasing the property as-is.
+
+There is no pressure and no obligation. If you're open to a conversation, you can reach me at {{your_phone}} or {{your_email}}.
+
+Thank you for your time,
+
+{{your_name}}
+{{your_phone}}
+{{your_email}}`;
+const DEFAULT_FOLLOWUP = `{{date}}
+
+{{owner_name}}
+{{owner_mailing}}
+
+Re: {{property_address}}, {{property_city}}
+
+Dear {{owner_greeting}},
+
+I wrote to you a few weeks ago about {{property_address}} and wanted to follow up in case the timing is better now.
+
+I'm still interested in buying the property directly from you, as-is, on a timeline that suits you. If selling is something you'd consider now or in the future, I'd be glad to hear from you at {{your_phone}} or {{your_email}}.
+
+Best regards,
+
+{{your_name}}`;
+function fillTpl(tpl, p, c) {
+  const nm = c ? (c.name || c.company || '') : '';
+  const first = c && c.name ? c.name.trim().split(/\s+/)[0] : '';
+  const looksPerson = c && c.name && !/\b(llc|inc|trust|corp|company|co\.|lp|ltd|partners|properties|holdings|estate)\b/i.test(c.name);
+  const ma = c ? splitAddr(c.address) : null;
+  const v = {
+    date: new Date().toLocaleDateString(undefined, { year: 'numeric', month: 'long', day: 'numeric' }),
+    owner_name: nm || 'Property Owner', owner_greeting: looksPerson ? first : (nm || 'Property Owner'),
+    owner_mailing: ma ? [ma.street, [ma.city, [ma.state, ma.zip].filter(Boolean).join(' ')].filter(Boolean).join(', ')].filter(Boolean).join('\n') : '',
+    property_name: p.name || '', property_address: p.address || p.name || '', property_city: p.city || '', property_state: p.state || '', units: p.units != null ? String(p.units) : '',
+    your_name: OS.name || '', your_company: OS.company || '', your_phone: OS.phone || '', your_email: OS.email || '', your_city: String(OS.city || '').split(',')[0].trim(), your_address: [OS.street, OS.city].filter(Boolean).join(', ')
+  };
+  return String(tpl || '').replace(/\{\{\s*(\w+)\s*\}\}/g, (m, k) => k in v ? v[k] : m);
+}
+function printWindow(title, pagesHTML) {
+  const w = window.open('', '_blank');
+  if (!w) { status('Your browser blocked the new tab. Allow pop-ups for this site and try again.', 'err'); return false }
+  w.document.write('<!DOCTYPE html><html><head><meta charset="utf-8"><title>' + esc(title) + '</title><style>@page{size:letter;margin:0.9in}body{margin:0;font:11.5pt/1.5 Georgia,"Times New Roman",serif;color:#111;background:#fff}.pg{white-space:pre-wrap;page-break-after:always;max-width:6.7in;margin:0 auto;padding:24px 0}.pg:last-child{page-break-after:auto}.bar{position:sticky;top:0;background:#f3f3f1;border-bottom:1px solid #ccc;padding:10px 16px;font:14px system-ui,sans-serif;display:flex;gap:12px;align-items:center}.bar button{font:inherit;padding:8px 14px;cursor:pointer}h1{font-size:16pt;text-align:center;margin:0 0 18px}table{border-collapse:collapse;width:100%;white-space:normal}td{vertical-align:top;padding:6px 8px;border-bottom:1px solid #ddd}td:first-child{width:32%;font-weight:bold}@media print{.bar{display:none}.pg{padding:0}}</style></head><body><div class="bar"><button onclick="print()">Print or save as PDF</button><span>' + esc(title) + '</span></div>' + pagesHTML + '</body></html>');
+  w.document.close(); return true;
+}
+function outList() {
+  const f = ui.of;
+  return sorted(filtered()).filter(p => (!f.status || ostat(p) === f.status) && (!f.due || touchDue(p)));
+}
+function outHTML() {
+  if (!loaded.properties) return '<p class="hint">Loading…</p>';
+  const all = [...P.values()], counts = {}; all.forEach(p => counts[ostat(p)] = (counts[ostat(p)] || 0) + 1);
+  const due = all.filter(touchDue).length, list = outList(), sel = [...ui.osel].filter(id => P.has(id));
+  const noInfo = !OS.name ? '<div class="warn" style="margin:0 0 10px">Add your name, phone and email under <b>Your info and letters</b> before making letters.</div>' : '';
+  return noInfo + '<div class="inl" style="margin:0 0 10px"><button type="button" data-act="osettings">Your info and letters</button><button type="button" data-act="mkletters"' + (sel.length ? '' : ' disabled') + '>Make letters (' + sel.length + ')</button><button type="button" data-act="exportmail">Mailing list (' + (sel.length || 'all') + ')</button><button type="button" data-act="marksent"' + (sel.length ? '' : ' disabled') + '>Mark letter sent</button></div>' +
+    '<div class="inl" style="margin:0 0 8px"><select id="oStatF" aria-label="Outreach status"><option value="">All statuses (' + all.length + ')</option>' + OSTAT.map(s => '<option' + (ui.of.status === s ? ' selected' : '') + ' value="' + esc(s) + '">' + esc(s) + ' (' + (counts[s] || 0) + ')</option>').join('') + '</select>' +
+    '<label style="display:flex;gap:6px;align-items:center;color:var(--ink);font-size:15px;font-weight:500;white-space:nowrap;flex:none"><input type="checkbox" id="oDueF" style="width:18px;min-height:0;margin:0"' + (ui.of.due ? ' checked' : '') + '> Next touch due (' + due + ')</label></div>' +
+    '<div class="listhead"><label style="display:flex;gap:6px;align-items:center;font-weight:500"><input type="checkbox" id="oAll" style="width:18px;min-height:0;margin:0"' + (list.length && list.every(p => ui.osel.has(p.id)) ? ' checked' : '') + '> Select all shown (' + list.length + ')</label><span>' + sel.length + ' selected</span></div>' +
+    (list.length ? list.slice(0, 500).map(p => {
+      const c = owner(p), st = ostat(p), o = p.outreach || {};
+      return '<div class="row" style="cursor:default;grid-template-columns:22px minmax(0,1fr) auto;--c:' + (SC[p.stage] || SC.Lead) + '"><input type="checkbox" data-osel="' + esc(p.id) + '" aria-label="Select ' + esc(p.name) + '" style="width:18px;min-height:0;margin:4px 0 0"' + (ui.osel.has(p.id) ? ' checked' : '') + '>' +
+        '<span><button class="lnk" type="button" data-p="' + esc(p.id) + '" style="padding:0;min-height:0;font-weight:600;text-align:left">' + esc(p.name) + '</button><small>' + esc([p.city, p.state].filter(Boolean).join(', ')) + ' · ' + (c ? esc(c.name || c.company) + (c.address ? '' : ' · <span class="due">no mailing address</span>') : '<span class="due">no owner yet</span>') + '</small></span>' +
+        '<span class="r">' + esc(st) + (o.touches ? '<br>' + o.touches + ' touch' + (o.touches === 1 ? '' : 'es') : '') + (o.nextTouch ? '<br><span class="' + (touchDue(p) ? 'due' : '') + '">Next ' + esc(fmtDate(o.nextTouch)) + '</span>' : '') + '</span></div>';
+    }).join('') : '<p class="hint">Nothing matches. Clear the filters above or the search and filters at the top.</p>');
+}
+function outreachSectionHTML(p) {
+  const o = p.outreach || {}, c = owner(p);
+  return '<h3>Outreach</h3>' +
+    (c ? '<p class="hint" style="margin:0 0 8px">Owner: <b style="color:var(--ink)">' + esc(c.name || c.company) + '</b>' + (c.address ? ' · ' + esc(c.address) : ' · <span class="due">add a mailing address to this contact</span>') + '</p>' : '<p class="hint" style="margin:0 0 8px"><span class="due">No owner linked.</span> Add the owner as a contact (role Owner) with their mailing address.</p>') +
+    '<div class="grid2" style="margin:0"><label>Status<select id="oStatus">' + OSTAT.map(s => '<option' + (s === ostat(p) ? ' selected' : '') + '>' + esc(s) + '</option>').join('') + '</select></label>' +
+    '<label>Next touch<input type="date" id="oNext" value="' + esc(o.nextTouch || '') + '"></label></div>' +
+    '<p class="hint">' + (o.touches ? o.touches + ' touch' + (o.touches === 1 ? '' : 'es') + ', last on ' + esc(fmtDate(o.lastTouch)) : 'No letters or calls logged yet.') + '</p>' +
+    '<div class="inl"><button type="button" data-act="ologletter">Log letter sent</button><button type="button" data-act="ologcall">Log call</button><button type="button" data-act="mkletter1">Make letter</button><button type="button" data-act="mkloi">Draft LOI</button></div>';
+}
+async function logTouch(p, kind, text) {
+  const now = new Date().toISOString(), o = { ...(p.outreach || {}) };
+  o.touches = (o.touches || 0) + 1; o.lastTouch = today(); o.nextTouch = addDays(num(OS.cadence) || 30);
+  if (kind === 'Letter') o.status = o.touches > 1 && ['Letter sent', 'Following up'].includes(o.status) ? 'Following up' : (['Not contacted', undefined, ''].includes(o.status) ? 'Letter sent' : o.status);
+  await put('notes', { id: rid('n'), kind, text: text || (kind === 'Letter' ? 'Letter #' + o.touches + ' mailed to the owner.' : 'Called the owner.'), at: now, pid: p.id, cid: owner(p) ? owner(p).id : null });
+  await put('properties', { ...p, outreach: o, updatedAt: now });
+}
+function lettersHTML() {
+  const ids = ui.letterIds || [], ps = ids.map(i => P.get(i)).filter(Boolean);
+  const ok = ps.filter(p => { const c = owner(p); return c && c.address && !NO_MAIL.includes(ostat(p)) });
+  const skip = ps.filter(p => !ok.includes(p));
+  return '<div class="form"><h2>Make letters</h2>' +
+    '<p style="margin:0 0 8px"><b style="font-size:24px">' + ok.length + '</b> letter' + (ok.length === 1 ? '' : 's') + ' ready</p>' +
+    (skip.length ? '<p class="hint">Skipped ' + skip.length + ': ' + esc(skip.slice(0, 6).map(p => p.name).join(', ')) + (skip.length > 6 ? '…' : '') + '. They need an owner contact with a mailing address, or are marked Not interested / Do not contact.</p>' : '') +
+    '<div class="grid2" style="margin-top:10px"><label>Letter<select id="lKind"><option value="first"' + (ui.letterKind === 'first' ? ' selected' : '') + '>First letter</option><option value="followup"' + (ui.letterKind === 'followup' ? ' selected' : '') + '>Follow-up letter</option></select></label></div>' +
+    '<p class="hint">Opens a printable page in a new tab, one letter per page. Print it or save it as a PDF. Edit the wording under <b>Your info and letters</b>.</p>' +
+    '<div class="acts"><button class="pri" type="button" data-act="openletters"' + (ok.length ? '' : ' disabled') + '>Open letters</button><button type="button" data-act="marksentL"' + (ok.length ? '' : ' disabled') + '>Mark these ' + ok.length + ' as sent</button><button type="button" data-act="cancel">Back</button></div></div>';
+}
+function loiHTML() {
+  const p = P.get(ui.sel); if (!p) return '<p class="hint">Pick a property first.</p>';
+  const c = owner(p), d = ui.loi || {};
+  return '<div class="form"><h2>Draft LOI</h2><p class="hint" style="margin:-8px 0 12px">' + esc(p.name) + (c ? ' · seller ' + esc(c.name || c.company) : '') + '</p><div class="grid2">' +
+    F('xBuyer', 'Buyer (you or your entity)', d.buyer ?? (OS.company || OS.name || ''), 'text', { full: 1 }) +
+    F('xSeller', 'Seller', d.seller ?? (c ? (c.name || c.company) : ''), 'text', { full: 1 }) +
+    F('xPrice', 'Purchase price ($)', d.price ?? (p.price || ''), 'number') + F('xEarnest', 'Earnest money ($)', d.earnest ?? '', 'number') +
+    F('xDD', 'Due diligence (days)', d.dd ?? 30, 'number') + F('xClose', 'Close within (days after due diligence)', d.close ?? 30, 'number') +
+    '<label class="full">Financing<select id="xFin">' + ['Cash', 'Conventional bank loan', 'Residential loan (2–4 units)', 'SBA loan', 'Seller financing', 'Assumption of existing loan'].map(o => '<option' + (o === d.fin ? ' selected' : '') + '>' + o + '</option>').join('') + '</select></label>' +
+    F('xExpire', 'Offer good for (days)', d.expire ?? 7, 'number') +
+    '<label class="full">Other terms<textarea id="xOther" placeholder="Seller to provide rent roll, leases, 2 years of operating statements and utility bills within 5 days of acceptance.">' + esc(d.other ?? '') + '</textarea></label>' +
+    '</div><div class="warn">An LOI is usually non-binding, but have a real estate attorney review yours before you send it, especially the first one.</div>' +
+    '<div class="acts"><button class="pri" type="button" data-act="openloi">Open LOI</button><button type="button" data-act="cancel">Back</button></div></div>';
+}
+function osettingsHTML() {
+  const o = OS;
+  return '<div class="form"><h2>Your info and letters</h2><p class="hint" style="margin:-8px 0 12px">Used to fill in your letters and LOIs. Merge fields: {{owner_name}}, {{owner_greeting}}, {{owner_mailing}}, {{property_address}}, {{property_city}}, {{units}}, {{date}}, {{your_name}}, {{your_company}}, {{your_phone}}, {{your_email}}, {{your_city}}.</p><div class="grid2">' +
+    F('sName', 'Your name', o.name, 'text') + F('sCompany', 'Company or entity (optional)', o.company, 'text') +
+    F('sStreet', 'Return street address', o.street, 'text', { full: 1 }) + F('sCity', 'City, state ZIP', o.city, 'text', { full: 1, ph: 'Midvale, UT 84047' }) +
+    F('sPhone', 'Phone', o.phone, 'tel') + F('sEmail', 'Email', o.email, 'email') +
+    F('sCadence', 'Days between touches', o.cadence || 30, 'number') +
+    '<label class="full">First letter<textarea id="sLetter" style="min-height:280px">' + esc(o.letter || DEFAULT_LETTER) + '</textarea></label>' +
+    '<label class="full">Follow-up letter<textarea id="sFollow" style="min-height:220px">' + esc(o.followup || DEFAULT_FOLLOWUP) + '</textarea></label>' +
+    '</div><p class="hint">The starting wording is a plain template. Rewrite it in your own voice; owners respond to letters that sound like a real person.</p>' +
+    '<div class="acts"><button class="pri" type="button" data-act="saveosettings">Save</button><button type="button" data-act="cancel">Back</button></div></div>';
+}
+function mailingCSV(ps) {
+  const rows = [], seen = new Set();
+  for (const p of ps) {
+    const c = owner(p); if (!c || !c.address || NO_MAIL.includes(ostat(p))) continue;
+    const key = p.id; if (seen.has(key)) continue; seen.add(key);
+    const a = splitAddr(c.address);
+    rows.push([c.name || '', c.company || '', a.street, a.city, a.state, a.zip, c.address, p.name, p.address, p.city, p.state, p.units ?? '', ostat(p), (p.outreach && p.outreach.touches) || 0, p.id]);
+  }
+  return { rows: rows.length, csv: toCSV(['owner_name', 'owner_company', 'mail_street', 'mail_city', 'mail_state', 'mail_zip', 'mail_full', 'property_name', 'property_address', 'property_city', 'property_state', 'units', 'outreach_status', 'letters_and_calls', 'property_id'], rows) };
+}
+async function outreachAction(a, t) {
+  const p = P.get(ui.sel);
+  if (a === 'osettings') { go('osettings'); return true }
+  if (a === 'saveosettings') {
+    const o = { name: $('#sName').value.trim(), company: $('#sCompany').value.trim(), street: $('#sStreet').value.trim(), city: $('#sCity').value.trim(), phone: $('#sPhone').value.trim(), email: $('#sEmail').value.trim(), cadence: num($('#sCadence').value) || 30, letter: $('#sLetter').value, followup: $('#sFollow').value, updatedAt: new Date().toISOString() };
+    try { await setDoc(doc(fdb, 'settings', 'outreach'), o); OS = o; flash('Saved your info and letters.'); ui.tab = 'outreach'; go('list') } catch (x) { fail(x) } return true;
+  }
+  if (a === 'mkletters') { ui.letterIds = [...ui.osel].filter(id => P.has(id)); ui.letterBack = 'list'; go('letters'); return true }
+  if (a === 'mkletter1') { ui.letterIds = [ui.sel]; ui.letterBack = 'prop'; go('letters'); return true }
+  if (a === 'openletters' || a === 'marksentL') {
+    ui.letterKind = $('#lKind').value;
+    const ps = (ui.letterIds || []).map(i => P.get(i)).filter(Boolean).filter(x => { const c = owner(x); return c && c.address && !NO_MAIL.includes(ostat(x)) });
+    if (a === 'openletters') {
+      const tpl = ui.letterKind === 'followup' ? (OS.followup || DEFAULT_FOLLOWUP) : (OS.letter || DEFAULT_LETTER);
+      const ret = [OS.name, OS.company, OS.street, OS.city].filter(Boolean).join('\n');
+      printWindow((ui.letterKind === 'followup' ? 'Follow-up letters' : 'Letters') + ' (' + ps.length + ')', ps.map(x => '<div class="pg">' + (ret ? '<div style="margin-bottom:28px">' + esc(ret) + '</div>' : '') + esc(fillTpl(tpl, x, owner(x))) + '</div>').join(''));
+    } else {
+      t.disabled = true; try { for (const x of ps) await logTouch(P.get(x.id) || x, 'Letter', (ui.letterKind === 'followup' ? 'Follow-up letter' : 'First letter') + ' mailed to the owner.'); flash('Logged ' + ps.length + ' letter' + (ps.length === 1 ? '' : 's') + ' as sent.'); ui.osel.clear(); if (ui.letterBack === 'prop') go('prop'); else { ui.tab = 'outreach'; go('list') } } catch (x) { fail(x); t.disabled = false }
+    }
+    return true;
+  }
+  if (a === 'marksent') { ui.letterIds = [...ui.osel].filter(id => P.has(id)); ui.letterBack = 'list'; go('letters'); return true }
+  if (a === 'exportmail') {
+    const ps = ui.osel.size ? [...ui.osel].map(i => P.get(i)).filter(Boolean) : outList();
+    const m = mailingCSV(ps); if (!m.rows) { status('No owners with mailing addresses in this list. Add owner contacts with mailing addresses first.', 'err'); return true }
+    const el = document.createElement('a'); el.href = URL.createObjectURL(new Blob([m.csv], { type: 'text/csv' })); el.download = 'mailing-list-' + today() + '.csv'; document.body.appendChild(el); el.click(); el.remove();
+    flash('Exported ' + m.rows + ' owner' + (m.rows === 1 ? '' : 's') + (ps.length > m.rows ? '. ' + (ps.length - m.rows) + ' skipped (no mailing address, or marked not to contact).' : '.')); return true;
+  }
+  if (a === 'ologletter' && p) { t.disabled = true; try { await logTouch(p, 'Letter') } catch (x) { fail(x) } t.disabled = false; return true }
+  if (a === 'ologcall' && p) { t.disabled = true; try { await logTouch(p, 'Call') } catch (x) { fail(x) } t.disabled = false; return true }
+  if (a === 'mkloi') { ui.loi = null; go('loi'); return true }
+  if (a === 'openloi' && p) {
+    const d = { buyer: $('#xBuyer').value.trim(), seller: $('#xSeller').value.trim(), price: $('#xPrice').value, earnest: $('#xEarnest').value, dd: $('#xDD').value, close: $('#xClose').value, fin: $('#xFin').value, expire: $('#xExpire').value, other: $('#xOther').value.trim() };
+    ui.loi = d;
+    const addr = [p.address, p.city, [p.state, p.zip].filter(Boolean).join(' ')].filter(Boolean).join(', ');
+    const rows = [['Buyer', d.buyer], ['Seller', d.seller || 'Owner of record'], ['Property', addr + (p.units ? ' (' + p.units + ' units)' : '') + (p.parcel && p.parcel.id ? ', parcel ' + p.parcel.id : '')],
+      ['Purchase price', money(num(d.price))], ['Earnest money', d.earnest ? money(num(d.earnest)) + ', deposited with a mutually agreed title company within 3 business days of a signed purchase agreement' : ''],
+      ['Financing', d.fin], ['Due diligence', d.dd + ' days after the signed purchase agreement and receipt of seller documents, to review the property, title, leases and financials. Buyer may cancel for any reason during this period and receive the earnest money back.'],
+      ['Closing', 'Within ' + d.close + ' days after due diligence ends.'], ['Seller documents', d.other || 'Rent roll, current leases, two years of operating statements, utility bills and any service contracts.'],
+      ['Closing costs', 'Split according to local custom.'], ['Expiration', 'This letter expires ' + d.expire + ' days from the date below if not signed by both parties.']].filter(r => r[1]);
+    const html = '<div class="pg" style="white-space:normal"><p>' + esc(new Date().toLocaleDateString(undefined, { year: 'numeric', month: 'long', day: 'numeric' })) + '</p><h1>Letter of Intent to Purchase</h1><p>This letter sets out the main terms under which ' + esc(d.buyer || 'Buyer') + ' proposes to buy the property below.</p><table>' + rows.map(r => '<tr><td>' + esc(r[0]) + '</td><td>' + esc(r[1]) + '</td></tr>').join('') + '</table>' +
+      '<p style="margin-top:18px"><b>Non-binding.</b> This letter is an expression of interest only. It does not create a binding agreement, and neither party is bound until both sign a definitive purchase agreement.</p>' +
+      '<table style="margin-top:40px;table-layout:fixed"><tr><td style="border:0;font-weight:normal;width:50%">Buyer<br><br>______________________________<br>' + esc(d.buyer) + '<br>Date: ____________</td><td style="border:0;font-weight:normal;width:50%">Seller<br><br>______________________________<br>' + esc(d.seller || 'Owner of record') + '<br>Date: ____________</td></tr></table></div>';
+    printWindow('LOI · ' + p.name, html);
+    try { await put('notes', { id: rid('n'), kind: 'Note', text: 'Drafted an LOI: ' + money(num(d.price)) + ', ' + d.fin + ', ' + d.dd + '-day due diligence.', at: new Date().toISOString(), pid: p.id, cid: owner(p) ? owner(p).id : null }) } catch (x) { }
+    return true;
+  }
+  return false;
+}
+body.addEventListener('change', async e => {
+  const t = e.target;
+  if (t.dataset && t.dataset.osel) { t.checked ? ui.osel.add(t.dataset.osel) : ui.osel.delete(t.dataset.osel); renderPanel(true); return }
+  if (t.id === 'oAll') { outList().forEach(p => t.checked ? ui.osel.add(p.id) : ui.osel.delete(p.id)); renderPanel(true); return }
+  if (t.id === 'oStatF') { ui.of.status = t.value; renderPanel(true); return }
+  if (t.id === 'oDueF') { ui.of.due = t.checked; renderPanel(true); return }
+  const p = P.get(ui.sel); if (!p) return;
+  if (t.id === 'oStatus') { t.blur(); try { await put('properties', { ...p, outreach: { ...(p.outreach || {}), status: t.value }, updatedAt: new Date().toISOString() }) } catch (x) { fail(x) } }
+  if (t.id === 'oNext') { try { await put('properties', { ...p, outreach: { ...(p.outreach || {}), nextTouch: t.value }, updatedAt: new Date().toISOString() }) } catch (x) { fail(x) } }
+});
 
 /* ---------- start ---------- */
 renderPipe(); renderPanel(true);
