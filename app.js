@@ -15,10 +15,11 @@ const KINDS = ['Call', 'Email', 'Text', 'Meeting', 'Note'];
 
 const P = new Map(), C = new Map(), N = new Map(), PR = new Map();
 let OS = {}; // outreach settings: your info and letter templates
+let BB = {}; // buy box settings
 const loaded = { properties: false, contacts: false, notes: false, prospects: false };
 let fdb = null, gmap = null, Marker = null, Pin = null, geocoder = null, infoWin = null, searchMarker = null, tmpPin = null, pending = false;
 const pinMarkers = new Map();
-const ui = { tab: 'props', view: 'list', sel: null, selC: null, sort: 'updated', f: { q: '', stage: '', type: '', tag: '', due: false }, picking: false, imp: null, from: null, draft: null, linkTo: null, osel: new Set(), of: { status: '', due: false }, letterKind: 'first' };
+const ui = { tab: 'props', view: 'list', sel: null, selC: null, sort: 'score', f: { q: '', stage: '', type: '', tag: '', due: false }, picking: false, imp: null, from: null, draft: null, linkTo: null, osel: new Set(), of: { status: '', due: false }, letterKind: 'first' };
 
 /* ---------- helpers ---------- */
 const today = () => { const d = new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0') };
@@ -65,11 +66,12 @@ $('#bOut').onclick = () => auth && signOut(auth);
 let unsubs = [];
 function startData() {
   if (unsubs.length) return;
+  unsubs.push(onSnapshot(doc(fdb, 'settings', 'buybox'), d => { BB = d.exists() ? d.data() : {}; renderProspects(); refresh() }, () => { }));
   unsubs.push(onSnapshot(doc(fdb, 'settings', 'outreach'), d => { OS = d.exists() ? d.data() : {}; if (ui.tab === 'outreach' && ui.view === 'list') renderPanel() }, () => { }));
   for (const [col, store] of [['properties', P], ['contacts', C], ['notes', N], ['prospects', PR]]) {
     unsubs.push(onSnapshot(collection(fdb, col), s => {
       store.clear(); s.forEach(d => store.set(d.id, { ...d.data(), id: d.id }));
-      loaded[col] = true; if (col === 'prospects') { renderProspects(); return } refresh();
+      loaded[col] = true; if (col === 'prospects') { renderProspects(); if (ui.tab === 'prospects' && ui.view === 'list') renderPanel(); return } refresh();
       if (col === 'properties' && !startData.fitted && P.size && gmap) { startData.fitted = 1; fitPins() }
     }, e => {
       loaded[col] = true;
@@ -143,10 +145,27 @@ function renderPins() {
     const old = pinMarkers.get(id);
     if (old && old._k === key) continue;
     if (old) old.map = null;
-    const m = new Marker({ map: gmap, position: { lat: p.lat, lng: p.lng }, title: p.name + (p.city ? ' · ' + p.city : ''), content: pinEl(SC[p.stage] || SC.Lead, sel), zIndex: sel ? 1000 : 1, gmpClickable: true });
+    const m = new Marker({ position: { lat: p.lat, lng: p.lng }, title: p.name + (p.city ? ' · ' + p.city : ''), content: pinEl(SC[p.stage] || SC.Lead, sel), zIndex: sel ? 1000 : 1, gmpClickable: true });
     m._k = key; m.addListener('click', () => openProp(id, false));
     pinMarkers.set(id, m);
   }
+  // Group nearby pins into numbered circles; the selected pin always shows on its own.
+  const all = [...pinMarkers.entries()];
+  if (window.markerClusterer) {
+    if (!pinCluster) pinCluster = new markerClusterer.MarkerClusterer({ map: gmap, renderer: clusterRenderer('#111111') });
+    pinCluster.clearMarkers(true);
+    all.forEach(([id, m]) => { m.map = id === ui.sel ? gmap : null });
+    pinCluster.addMarkers(all.filter(([id]) => id !== ui.sel).map(e => e[1]));
+  } else all.forEach(([, m]) => { m.map = gmap });
+}
+let pinCluster = null;
+function clusterRenderer(color) {
+  return { render: ({ count, position }) => {
+    const d = document.createElement('div'), size = Math.round(30 + Math.min(18, Math.log10(count) * 12));
+    d.textContent = count;
+    Object.assign(d.style, { width: size + 'px', height: size + 'px', borderRadius: '50%', background: color, color: '#fff', border: '3px solid #fff', boxShadow: '0 1px 4px rgba(0,0,0,.35)', display: 'flex', alignItems: 'center', justifyContent: 'center', font: '700 13px "Hanken Grotesk",sans-serif' });
+    return new Marker({ position, content: d, zIndex: 500 + count });
+  } };
 }
 
 /* ---------- parcel layer (free state data: Utah and Colorado) ---------- */
@@ -306,7 +325,7 @@ function filtered() {
     return true
   })
 }
-function sorted(list) { const s = ui.sort; return list.sort((a, b) => s === 'name' ? (a.name || '').localeCompare(b.name || '') : s === 'follow' ? (a.followUp || '9999').localeCompare(b.followUp || '9999') : s === 'stage' ? STAGES.indexOf(a.stage) - STAGES.indexOf(b.stage) : (b.updatedAt || '').localeCompare(a.updatedAt || '')) }
+function sorted(list) { const s = ui.sort; if (s === 'score') { const m = new Map(list.map(p => [p.id, scoreOf(p, false).score])); return list.sort((a, b) => m.get(b.id) - m.get(a.id)) } return list.sort((a, b) => s === 'name' ? (a.name || '').localeCompare(b.name || '') : s === 'follow' ? (a.followUp || '9999').localeCompare(b.followUp || '9999') : s === 'stage' ? STAGES.indexOf(a.stage) - STAGES.indexOf(b.stage) : (b.updatedAt || '').localeCompare(a.updatedAt || '')) }
 function renderPipe() {
   const counts = {}; for (const p of P.values()) counts[p.stage] = (counts[p.stage] || 0) + 1;
   $('#pipe').innerHTML = STAGES.map(s => '<button type="button" data-s="' + esc(s) + '" style="--c:' + SC[s] + '" class="' + (ui.f.stage === s ? 'on' : '') + '" aria-pressed="' + (ui.f.stage === s) + '"><b>' + (counts[s] || 0) + '</b><span>' + esc(s) + '</span></button>').join('');
@@ -326,12 +345,12 @@ function renderSum() {
 const body = $('#pbody');
 function renderPanel(force) {
   const a = document.activeElement;
-  if (!force && ['pform', 'cform', 'import', 'letters', 'loi', 'osettings'].includes(ui.view)) return;
+  if (!force && ['pform', 'cform', 'import', 'letters', 'loi', 'osettings', 'buybox'].includes(ui.view)) return;
   if (!force && a && body.contains(a) && /INPUT|TEXTAREA|SELECT/.test(a.tagName)) { pending = true; return }
   pending = false;
-  $('#tProps').classList.toggle('on', ui.tab === 'props'); $('#tCons').classList.toggle('on', ui.tab === 'contacts'); $('#tOut').classList.toggle('on', ui.tab === 'outreach');
+  $('#tProps').classList.toggle('on', ui.tab === 'props'); $('#tCons').classList.toggle('on', ui.tab === 'contacts'); $('#tOut').classList.toggle('on', ui.tab === 'outreach'); $('#tPros').classList.toggle('on', ui.tab === 'prospects');
   const v = ui.view;
-  body.innerHTML = v === 'prop' ? propHTML() : v === 'contact' ? contactHTML() : v === 'pform' ? pformHTML() : v === 'cform' ? cformHTML() : v === 'import' ? importHTML() : v === 'letters' ? lettersHTML() : v === 'loi' ? loiHTML() : v === 'osettings' ? osettingsHTML() : ui.tab === 'contacts' ? clistHTML() : ui.tab === 'outreach' ? outHTML() : plistHTML();
+  body.innerHTML = v === 'prop' ? propHTML() : v === 'contact' ? contactHTML() : v === 'pform' ? pformHTML() : v === 'cform' ? cformHTML() : v === 'import' ? importHTML() : v === 'letters' ? lettersHTML() : v === 'loi' ? loiHTML() : v === 'osettings' ? osettingsHTML() : v === 'buybox' ? buyboxHTML() : ui.tab === 'prospects' ? prosHTML() : ui.tab === 'contacts' ? clistHTML() : ui.tab === 'outreach' ? outHTML() : plistHTML();
   if (v === 'pform') wirePform();
 }
 body.addEventListener('focusout', () => setTimeout(() => { if (pending && !(body.contains(document.activeElement) && /INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName))) renderPanel() }, 0));
@@ -340,9 +359,9 @@ function plistHTML() {
   if (!loaded.properties) return '<p class="hint">Loading…</p>';
   if (!P.size) return '<div class="empty"><h2>No properties yet</h2><p>Search Google Maps above the map and click "Add to Deal map", right-click anywhere on the map, or import a CSV.</p><div class="acts"><button class="pri" type="button" data-act="add">Add property</button><button type="button" data-act="import">Import CSV</button></div></div>';
   const list = sorted(filtered());
-  const head = '<div class="listhead"><span>' + list.length + ' of ' + P.size + ' shown</span><select id="sort" aria-label="Sort">' + [['updated', 'Recently updated'], ['name', 'Name'], ['stage', 'Stage'], ['follow', 'Follow-up date']].map(([k, t]) => '<option value="' + k + '"' + (ui.sort === k ? ' selected' : '') + '>' + t + '</option>').join('') + '</select></div>';
+  const head = '<div class="listhead"><span>' + list.length + ' of ' + P.size + ' shown</span><select id="sort" aria-label="Sort">' + [['score', 'Deal score'], ['updated', 'Recently updated'], ['name', 'Name'], ['stage', 'Stage'], ['follow', 'Follow-up date']].map(([k, t]) => '<option value="' + k + '"' + (ui.sort === k ? ' selected' : '') + '>' + t + '</option>').join('') + '</select></div>';
   if (!list.length) return head + '<p class="hint">Nothing matches these filters.</p>';
-  return head + list.slice(0, 500).map(p => '<button class="row" type="button" data-p="' + esc(p.id) + '" style="--c:' + (SC[p.stage] || SC.Lead) + '"><span class="dot"></span><span><b>' + esc(p.name) + '</b><small>' + esc([p.city, p.state].filter(Boolean).join(', ') || p.address || '') + (p.type ? ' · ' + esc(p.type) : '') + '</small></span><span class="r">' + esc(p.stage) + (p.followUp ? '<br><span class="' + (isDue(p) ? 'due' : '') + '">Follow up ' + esc(fmtDate(p.followUp)) + '</span>' : '') + (hasPin(p) ? '' : '<br><span class="nopin">No pin</span>') + '</span></button>').join('') + (list.length > 500 ? '<p class="hint">Showing the first 500. Narrow with search or filters.</p>' : '');
+  return head + list.slice(0, 500).map(p => '<button class="row" type="button" data-p="' + esc(p.id) + '" style="--c:' + (SC[p.stage] || SC.Lead) + '"><span class="dot"></span><span><b>' + esc(p.name) + '</b><small>' + esc([p.city, p.state].filter(Boolean).join(', ') || p.address || '') + (p.type ? ' · ' + esc(p.type) : '') + '</small></span><span class="r">' + scBadge(scoreOf(p, false).score) + ' ' + esc(p.stage) + (p.followUp ? '<br><span class="' + (isDue(p) ? 'due' : '') + '">Follow up ' + esc(fmtDate(p.followUp)) + '</span>' : '') + (hasPin(p) ? '' : '<br><span class="nopin">No pin</span>') + '</span></button>').join('') + (list.length > 500 ? '<p class="hint">Showing the first 500. Narrow with search or filters.</p>' : '');
 }
 function clistHTML() {
   if (!loaded.contacts) return '<p class="hint">Loading…</p>';
@@ -368,6 +387,7 @@ function propHTML() {
     '<div class="dh"><div><h2>' + esc(p.name) + '</h2><div class="addr">' + esc(addr || 'No address') + (hasPin(p) ? '' : ' · <span class="nopin">No pin</span>') + '</div></div><button type="button" data-act="editp">Edit</button></div>' +
     '<div class="stagesel" style="--c:' + (SC[p.stage] || SC.Lead) + '"><label>Stage<select id="qStage">' + STAGES.map(s => '<option' + (s === p.stage ? ' selected' : '') + '>' + s + '</option>').join('') + '</select></label></div>' +
     '<dl class="kv">' + kv.map(([k, v]) => '<dt>' + k + '</dt><dd>' + v + '</dd>').join('') + '</dl>' +
+    scoreHTML(p) +
     '<h3>Contacts</h3>' + (linked.length ? linked.map(c => '<div class="cl"><span><button class="lnk" type="button" data-c="' + esc(c.id) + '" style="padding:0;min-height:0;font-weight:600">' + esc(c.name || c.company) + '</button><small>' + esc([c.role, c.phone, c.email].filter(Boolean).join(' · ')) + '</small></span><button class="lnk" type="button" data-unlink="' + esc(c.id) + '">Unlink</button></div>').join('') : '<p class="hint">No contacts linked.</p>') +
     '<div class="inl">' + (others.length ? '<select id="linkSel" aria-label="Contact to link"><option value="">Link an existing contact…</option>' + others.map(c => '<option value="' + esc(c.id) + '">' + esc(c.name || c.company) + (c.name && c.company ? ' (' + esc(c.company) + ')' : '') + '</option>').join('') + '</select><button type="button" data-act="link">Link</button>' : '') + '<button type="button" data-act="newcon">New contact</button></div>' +
     outreachSectionHTML(p) +
@@ -401,7 +421,10 @@ function pformHTML() {
     F('fPaste', 'Paste Google Maps link or coordinates', '', 'text', { full: 1, ph: '41.6816, -111.823' }) +
     '<div class="full inl" style="margin-top:0"><button type="button" id="bPick">Pick on map</button></div><div class="full" id="dupe"></div>' +
     F('fPhone', 'Phone', p.phone, 'tel') + F('fWeb', 'Website', p.website, 'url') + F('fUnits', 'Units', p.units, 'number') + F('fAcres', 'Acres', p.acres, 'number') + F('fSf', 'Building SF', p.sf, 'number') + F('fPrice', 'Price ($)', p.price, 'number') + F('fFollow', 'Follow-up date', p.followUp, 'date') +
+    '<div class="full"><b style="font-size:15px">Quick tags</b><div class="qtags" style="margin-top:6px">' + QUICK_TAGS.map(t => '<button type="button" data-qtag="' + esc(t) + '" class="' + ((p.tags || []).includes(t) ? 'on' : '') + '">' + esc(t) + '</button>').join('') + '</div></div>' +
     F('fTags', 'Tags (comma separated)', (p.tags || []).join(', '), 'text', { full: 1, ph: 'Cache Valley, off-market' }) + F('fSource', 'Source', p.source, 'text', { full: 1, ph: 'Drive-by, broker, scan…' }) +
+    (!p.id ? '<div class="full" style="border-top:1px solid var(--line);padding-top:10px;margin-top:4px"><b style="font-size:15px">Owner (optional)</b><p class="hint">' + (p.parcel && p.parcel.id && p.state === 'UT' ? 'Utah records don\u2019t include owners. <button class="lnk" type="button" data-act="countyrec" style="padding:0;min-height:0">Open the county record</button> (copies the parcel ID), then fill these in.' : 'Saved as a contact linked to this property, ready for letters.') + '</p></div>' +
+      F('fOwnName', 'Owner name', p.parcel && p.parcel.owner || '', 'text', { ph: 'Jane Smith or Smith Family Trust' }) + F('fOwnAddr', 'Owner mailing address', p.parcel && p.parcel.ownerMail || '', 'text', { ph: '55 Oak Ave, Sandy, UT 84070' }) : '') +
     '</div><div class="acts"><button class="pri" type="button" data-act="savep">Save property</button><button type="button" data-act="cancel">Cancel</button></div></div>';
 }
 function wirePform() {
@@ -451,6 +474,7 @@ function cancelForm() {
   if (ui.view === 'letters') { if (ui.letterBack === 'prop') go('prop'); else { ui.tab = 'outreach'; go('list') } return }
   if (ui.view === 'loi') { go('prop'); return }
   if (ui.view === 'osettings') { ui.tab = 'outreach'; go('list'); return }
+  if (ui.view === 'buybox') { go(ui.bbBack === 'prop' ? 'prop' : 'list'); return }
   showTmp(null); ui.picking = false; status(''); const d = ui.draft; ui.draft = null; ui.imp = null;
   if (ui.view === 'cform') { if (d && d.id) { ui.selC = d.id; go('contact') } else if (ui.linkTo) { ui.sel = ui.linkTo; ui.linkTo = null; go('prop') } else go('list') }
   else if (ui.view === 'pform' && d && d.id) { ui.sel = d.id; go('prop') } else go('list')
@@ -458,6 +482,7 @@ function cancelForm() {
 $('#tProps').onclick = () => { ui.tab = 'props'; go('list') };
 $('#tCons').onclick = () => { ui.tab = 'contacts'; go('list') };
 $('#tOut').onclick = () => { ui.tab = 'outreach'; go('list') };
+$('#tPros').onclick = () => { ui.tab = 'prospects'; go('list') };
 $('#bAdd').onclick = () => newProp();
 $('#bContact').onclick = () => { ui.linkTo = null; ui.draft = { role: 'Owner' }; go('cform') };
 $('#bImport').onclick = () => $('#file').click();
@@ -467,7 +492,9 @@ $('#fTag').onchange = e => { ui.f.tag = e.target.value; ui.view = 'list'; refres
 $('#fDue').onchange = e => { ui.f.due = e.target.checked; ui.view = 'list'; ui.tab = 'props'; refresh(); renderPanel(true) };
 
 body.addEventListener('click', async e => {
-  const t = e.target.closest('[data-p],[data-c],[data-act],[data-unlink],[data-delnote]'); if (!t) return;
+  const t = e.target.closest('[data-p],[data-c],[data-pr],[data-qtag],[data-act],[data-unlink],[data-delnote]'); if (!t) return;
+  if (t.dataset.pr) { const x = PR.get(t.dataset.pr); if (x && gmap) { if (!prospectsOn) { prospectsOn = true; renderProspects() } gmap.panTo({ lat: x.lat, lng: x.lng }); if (gmap.getZoom() < 16) gmap.setZoom(17); showProspect(x.id); if (innerWidth <= 860) $('#mapWrap').scrollIntoView({ behavior: 'smooth' }) } return }
+  if (t.dataset.qtag) { const inp = $('#fTags'), tags = tagsOf(inp.value), q = t.dataset.qtag, i = tags.indexOf(q); i >= 0 ? tags.splice(i, 1) : tags.push(q); inp.value = tags.join(', '); t.classList.toggle('on', i < 0); return }
   if (t.dataset.p) { openProp(t.dataset.p, true); return }
   if (t.dataset.c) { openContact(t.dataset.c); return }
   if (t.dataset.delnote) { if (t.dataset.armed) { try { await del('notes', t.dataset.delnote) } catch (x) { fail(x) } } else { t.dataset.armed = 1; t.textContent = 'Confirm delete' } return }
@@ -499,9 +526,12 @@ body.addEventListener('click', async e => {
     const p = { ...d, id: d.id || rid('p'), name, stage: $('#fStage').value, type: $('#fTypeIn').value.trim(), address: $('#fAddr').value.trim(), city: $('#fCity').value.trim(), state: $('#fState').value.trim().toUpperCase(), zip: $('#fZip').value.trim(), county: $('#fCounty').value.trim(), lat: num($('#fLat').value), lng: num($('#fLng').value), phone: $('#fPhone').value.trim(), website: $('#fWeb').value.trim(), units: num($('#fUnits').value), acres: num($('#fAcres').value), sf: num($('#fSf').value), price: num($('#fPrice').value), followUp: $('#fFollow').value, tags: tagsOf($('#fTags').value), source: $('#fSource').value.trim(), contactIds: d.contactIds || [], createdAt: d.createdAt || now, updatedAt: now };
     t.disabled = true;
     try {
-      if (!d.id && d.parcel && d.parcel.owner && !(p.contactIds || []).length) { // new property from a parcel: add the owner as a contact
-        const key = d.parcel.owner.toLowerCase(); let c = [...C.values()].find(x => (x.name || x.company || '').toLowerCase() === key);
-        if (!c) { c = { id: rid('c'), name: '', company: d.parcel.owner, role: 'Owner', phone: '', email: '', address: d.parcel.ownerMail || '', tags: ['From parcel records'], createdAt: now, updatedAt: now }; await put('contacts', c) }
+      const ownName = $('#fOwnName') ? $('#fOwnName').value.trim() : '', ownAddr = $('#fOwnAddr') ? $('#fOwnAddr').value.trim() : '';
+      if (!d.id && ownName && !(p.contactIds || []).length) { // new property: save the owner as a contact
+        const key = ownName.toLowerCase(); let c = [...C.values()].find(x => (x.name || x.company || '').toLowerCase() === key);
+        const company = /\b(llc|inc|trust|corp|company|lp|ltd|partners|properties|holdings|estate)\b/i.test(ownName);
+        if (!c) { c = { id: rid('c'), name: company ? '' : ownName, company: company ? ownName : '', role: 'Owner', phone: '', email: '', address: ownAddr, tags: d.parcel ? ['From parcel records'] : [], createdAt: now, updatedAt: now }; await put('contacts', c) }
+        else if (ownAddr && !c.address) { c = { ...c, address: ownAddr, updatedAt: now }; await put('contacts', c) }
         p.contactIds = [c.id];
       }
       await put('properties', p);
@@ -516,6 +546,15 @@ body.addEventListener('click', async e => {
     try { await put('contacts', c); if (ui.linkTo && P.get(ui.linkTo)) { const p = { ...P.get(ui.linkTo) }; p.contactIds = [...new Set([...(p.contactIds || []), c.id])]; p.updatedAt = now; await put('properties', p); ui.sel = ui.linkTo; ui.linkTo = null; ui.draft = null; go('prop') } else { ui.draft = null; ui.selC = c.id; ui.tab = 'contacts'; go('contact') } } catch (x) { fail(x); t.disabled = false } return
   }
   if (a === 'doimport') { runImport(t); return }
+  if (a === 'buybox') { ui.bbBack = ui.view; go('buybox'); return }
+  if (a === 'bbhere') { if (gmap) { const c = gmap.getCenter(); BB = { ...BB, home: { lat: c.lat(), lng: c.lng() } }; const keep = { max: $('#bMax').value, miles: $('#bMiles').value, name: $('#bHome').value }; renderPanel(true); $('#bMax').value = keep.max; $('#bMiles').value = keep.miles; $('#bHome').value = keep.name } return }
+  if (a === 'savebuybox') {
+    const types = [...body.querySelectorAll('[data-bbt]')].filter(i => i.checked).map(i => i.dataset.bbt);
+    const nb = { maxPrice: num($('#bMax').value) || 1000000, maxMiles: num($('#bMiles').value) || 60, types, homeName: $('#bHome').value.trim() || 'Home', home: bb().home, updatedAt: new Date().toISOString() };
+    try { await setDoc(doc(fdb, 'settings', 'buybox'), nb); BB = nb; flash('Buy box saved. Scores updated.'); prospectKey = ''; renderProspects(); go(ui.bbBack === 'prop' ? 'prop' : 'list') } catch (x) { fail(x) } return
+  }
+  if (a === 'countyrec') { const p = ui.view === 'pform' ? ui.draft : P.get(ui.sel); if (p && p.parcel) openCounty(p.county, p.parcel.id); return }
+  if (a === 'newowner') { ui.linkTo = ui.sel; ui.draft = { role: 'Owner' }; go('cform'); return }
   if (await outreachAction(a, t)) return;
 });
 body.addEventListener('change', async e => {
@@ -614,27 +653,35 @@ $('#bExport').onclick = () => {
 };
 
 /* ---------- prospects layer (Utah small-multifamily parcel scan) ---------- */
-let prospectLayer = null, prospectsOn = false, prospectBtn = null;
+let prospectsOn = false, prospectBtn = null, prospectCluster = null, prospectKey = '';
 function setupProspects(btnCss) {
   prospectBtn = document.createElement('button'); prospectBtn.type = 'button'; prospectBtn.style.cssText = btnCss; prospectBtn.id = 'bProspects';
   prospectBtn.onclick = () => { prospectsOn = !prospectsOn; renderProspects() };
   gmap.controls[google.maps.ControlPosition.TOP_RIGHT].push(prospectBtn);
-  prospectLayer = new google.maps.Data();
-  prospectLayer.setStyle({ icon: { path: google.maps.SymbolPath.CIRCLE, scale: 5.5, fillColor: '#7b4fd6', fillOpacity: 0.95, strokeColor: '#ffffff', strokeWeight: 1.5 } });
-  prospectLayer.addListener('click', e => { if (ui.picking) { placePin(e.latLng.lat(), e.latLng.lng()); return } showProspect(e.feature.getId(), e.latLng) });
   renderProspects();
 }
 const openProspects = () => [...PR.values()].filter(x => x.status !== 'dismissed' && x.status !== 'added' && typeof x.lat === 'number');
+const scoreColor = n => n >= 70 ? '#4c1d95' : n >= 55 ? '#7b4fd6' : '#b9a3ec';
 function renderProspects() {
-  if (!prospectBtn || !prospectLayer) return;
+  if (!prospectBtn || !gmap || !Marker) return;
   const list = openProspects();
   prospectBtn.textContent = 'Prospects' + (list.length ? ' (' + list.length.toLocaleString() + ')' : '');
   prospectBtn.style.background = prospectsOn ? '#e9ddff' : '#fff';
   prospectBtn.setAttribute('aria-pressed', String(prospectsOn));
-  prospectLayer.forEach(f => prospectLayer.remove(f));
-  if (!prospectsOn) { prospectLayer.setMap(null); return }
-  for (const x of list) prospectLayer.add({ id: x.id, geometry: new google.maps.Data.Point({ lat: x.lat, lng: x.lng }) });
-  prospectLayer.setMap(gmap);
+  if (!prospectCluster && window.markerClusterer) prospectCluster = new markerClusterer.MarkerClusterer({ map: gmap, renderer: clusterRenderer('#7b4fd6') });
+  const key = prospectsOn + '|' + list.length + '|' + JSON.stringify(BB) + '|' + list.reduce((a, x) => a + String(x.hash || x.id).length, 0);
+  if (key === prospectKey) return; prospectKey = key;
+  if (prospectCluster) prospectCluster.clearMarkers();
+  (renderProspects.loose || []).forEach(m => m.map = null); renderProspects.loose = [];
+  if (!prospectsOn) return;
+  const ms = list.map(x => {
+    const sc = scoreOf(x, true).score, d = document.createElement('div'), z = 12 + Math.round(sc / 20) * 2;
+    Object.assign(d.style, { width: z + 'px', height: z + 'px', borderRadius: '50%', background: scoreColor(sc), border: '2px solid #fff', boxShadow: '0 0 0 1px rgba(0,0,0,.25)', cursor: 'pointer' });
+    const m = new Marker({ position: { lat: x.lat, lng: x.lng }, content: d, title: (x.address || 'Parcel') + ' · score ' + sc, zIndex: sc, gmpClickable: true });
+    m.addListener('click', () => showProspect(x.id));
+    return m;
+  });
+  if (prospectCluster) prospectCluster.addMarkers(ms); else { ms.forEach(m => m.map = gmap); renderProspects.loose = ms }
 }
 function showProspect(id, latLng) {
   const x = PR.get(id); if (!x) return;
@@ -647,9 +694,12 @@ function showProspect(id, latLng) {
   const rows = [['County value', usd(x.value)], ['Value per unit', usd(x.valuePerUnit)], ['Building SF', x.sf ? Number(x.sf).toLocaleString() : ''], ['Effective year', x.effYearBuilt && x.effYearBuilt !== x.yearBuilt ? x.effYearBuilt : ''], ['Floors', x.floors || ''], ['Acres', x.acres ? Number(x.acres).toFixed(2) : ''], ['Class', x.propClass], ['Construction', x.construction], ['Parcel ID', x.parcelId]];
   for (const [k, v] of rows) { if (!v) continue; const a = document.createElement('span'); a.textContent = k; a.style.color = '#666'; const c = document.createElement('span'); c.textContent = v; dl.append(a, c) }
   el.appendChild(dl);
-  const look = document.createElement('a'); look.target = '_blank'; look.rel = 'noopener'; look.textContent = 'Look up the owner';
-  look.href = 'https://www.google.com/search?q=' + encodeURIComponent((x.county || '').replace(/([a-z])([A-Z])/g, '$1 $2') + ' County Utah assessor parcel ' + x.parcelId);
-  Object.assign(look.style, { display: 'block', fontSize: '13.5px', margin: '0 0 8px' }); el.appendChild(look);
+  const sc = scoreOf(x, true).score, scl = document.createElement('div');
+  scl.textContent = 'Deal score ' + sc; Object.assign(scl.style, { display: 'inline-block', background: scoreColor(sc), color: '#fff', fontWeight: '700', fontSize: '13px', padding: '2px 8px', margin: '0 6px 6px 0', borderRadius: '3px' });
+  el.insertBefore(scl, tag);
+  const look = document.createElement('button'); look.type = 'button'; look.textContent = 'County record (find the owner)';
+  Object.assign(look.style, { display: 'block', background: '#fff', color: '#111', borderColor: '#bbb', margin: '0 0 8px' });
+  look.onclick = () => openCounty(x.county, x.parcelId); el.appendChild(look);
   const row = document.createElement('div'); row.style.display = 'flex'; row.style.gap = '6px';
   const add = document.createElement('button'); add.type = 'button'; add.textContent = 'Add to Deal map';
   add.onclick = () => {
@@ -664,6 +714,97 @@ function showProspect(id, latLng) {
   row.append(add, no); el.appendChild(row);
   infoWin.setContent(el); infoWin.setPosition(latLng || { lat: x.lat, lng: x.lng }); infoWin.open({ map: gmap });
 }
+
+/* ---------- county records (owner lookup) ---------- */
+const COUNTY_PAGES = {
+  saltlake: 'https://apps.saltlakecounty.gov/assessor/new/query.cfm',
+  utah: 'https://www.utahcounty.gov/LandRecords/SerialEntryForm.asp',
+  davis: 'https://www.daviscountyutah.gov/property-search',
+  weber: 'https://webercountyutah.gov/parcelsearch/'
+};
+async function openCounty(county, parcelId) {
+  const k = String(county || '').toLowerCase().replace(/[^a-z]/g, '').replace(/county$/, '');
+  const url = COUNTY_PAGES[k] || 'https://www.google.com/search?q=' + encodeURIComponent(String(county || '').replace(/([a-z])([A-Z])/g, '$1 $2') + ' County Utah parcel ' + parcelId);
+  let copied = false;
+  try { if (parcelId) { await navigator.clipboard.writeText(String(parcelId)); copied = true } } catch (e) { }
+  window.open(url, '_blank', 'noopener');
+  flash(parcelId ? (copied ? 'Parcel ID ' + parcelId + ' copied. Paste it into the county search.' : 'Search the county site for parcel ' + parcelId + '.') : 'Opened the county property search.');
+}
+
+/* ---------- buy box and deal score ---------- */
+const BB_TYPES = ['2–4 units', '5–20 units', 'Self storage', 'Small retail / flex'];
+const BB_DEFAULT = { maxPrice: 1000000, maxMiles: 60, types: BB_TYPES, home: { lat: 40.6105, lng: -111.887 }, homeName: 'Midvale' };
+const bb = () => ({ ...BB_DEFAULT, ...BB, home: { ...BB_DEFAULT.home, ...(BB.home || {}) } });
+function catOf(type, units) {
+  const t = String(type || '').toLowerCase();
+  if (/storage/.test(t)) return 'Self storage';
+  if (/retail|flex|industrial|office|warehouse|mixed|hospitality/.test(t)) return 'Small retail / flex';
+  if (/multi|apart|duplex|plex|residential/.test(t) || units >= 2) return units >= 5 ? '5–20 units' : '2–4 units';
+  return '';
+}
+function scoreOf(x, isProspect) {
+  const b = bb(), parts = []; let s;
+  const price = isProspect ? x.value : (x.price || (x.parcel && x.parcel.value) || null);
+  if (!price) s = 12; else if (price <= b.maxPrice * 0.85) s = 25; else if (price >= b.maxPrice * 1.2) s = 0; else s = Math.round(25 * (b.maxPrice * 1.2 - price) / (b.maxPrice * 0.35));
+  parts.push(['Price vs. your max', s, 25, price ? money(price) + (isProspect || !x.price ? ' county value' : '') : 'no price yet']);
+  if (typeof x.lat === 'number' && typeof x.lng === 'number') {
+    const m = dist(b.home.lat, b.home.lng, x.lat, x.lng) / 1609.34, mx = b.maxMiles;
+    s = m <= mx * 0.4 ? 20 : m <= mx ? Math.round(20 - 10 * (m - mx * 0.4) / (mx * 0.6)) : m <= mx * 2 ? Math.round(10 * (mx * 2 - m) / mx) : 0;
+    parts.push(['Distance', s, 20, Math.round(m) + ' mi from ' + b.homeName]);
+  } else parts.push(['Distance', 5, 20, 'no pin']);
+  const units = num(x.units), cat = catOf(isProspect ? 'Multifamily' : x.type, units);
+  s = cat ? (b.types.includes(cat) ? 10 : 0) : 5; parts.push(['Property type', s, 10, cat || 'type not set']);
+  const yr = num(isProspect ? x.yearBuilt : ((x.parcel && x.parcel.yearBuilt) || x.yearBuilt));
+  s = !yr ? 5 : yr <= 1960 ? 15 : yr <= 1980 ? Math.round(15 - 5 * (yr - 1960) / 20) : yr <= 1995 ? Math.round(10 - 10 * (yr - 1980) / 15) : 0;
+  parts.push(['Older building', s, 15, yr ? 'built ' + yr : 'year unknown']);
+  if (cat === '2–4 units' || cat === '5–20 units') {
+    const vpu = isProspect ? x.valuePerUnit : (price && units ? price / units : null);
+    s = !vpu ? 5 : vpu <= 175000 ? 10 : vpu >= 325000 ? 0 : Math.round(10 * (325000 - vpu) / 150000);
+    parts.push(['Value per unit', s, 10, vpu ? money(vpu) + ' per unit' : 'unknown']);
+  } else parts.push(['Value per unit', 5, 10, 'not used for this type']);
+  const tags = (x.tags || []).join(' ').toLowerCase(); let o;
+  if (/out-of-state|lives elsewhere/.test(tags)) { s = 10 }
+  else if (!isProspect && (o = owner(x)) && o.address) { const a = splitAddr(o.address); s = a.state && x.state && a.state !== String(x.state).toUpperCase() ? 10 : a.city && x.city && a.city.toLowerCase() !== String(x.city).toLowerCase() ? 8 : 2 }
+  else s = 3;
+  parts.push(['Tired owner', s, 10, s >= 8 ? 'owner lives elsewhere' : s === 2 ? 'owner is local' : 'owner unknown']);
+  s = /low rating|closed|vacant|deferred|boarded|for lease|tired landscaping/.test(tags) ? 10 : 3;
+  parts.push(['Poorly run or vacant', s, 10, s === 10 ? 'signs flagged' : 'nothing flagged yet']);
+  return { score: Math.max(0, Math.min(100, parts.reduce((a, p) => a + p[1], 0))), parts };
+}
+const scBadge = n => '<span class="sc" style="--s:' + scoreColor(n) + '" title="Deal score">' + n + '</span>';
+function scoreHTML(p) {
+  const r = scoreOf(p, false);
+  return '<h3>Deal score ' + scBadge(r.score) + '</h3><div class="parts">' + r.parts.map(([k, v, mx, why]) => '<span>' + esc(k) + '</span><i><b style="width:' + Math.round(100 * v / mx) + '%"></b></i><small>' + v + '/' + mx + ' · ' + esc(why) + '</small>').join('') + '</div><button class="lnk" type="button" data-act="buybox">Edit your buy box</button>';
+}
+function buyboxHTML() {
+  const b = bb();
+  return '<div class="form"><h2>Your buy box</h2><p class="hint" style="margin:-8px 0 12px">Every property and prospect gets a 0–100 deal score from these. Price 25, distance 20, older building 15, type 10, value per unit 10, tired owner 10, poorly run or vacant 10.</p><div class="grid2">' +
+    F('bMax', 'Max price ($)', b.maxPrice, 'number') + F('bMiles', 'Max distance (miles)', b.maxMiles, 'number') +
+    '<div class="full"><b style="font-size:15px">Property types you buy</b><div class="qtags" style="margin-top:6px">' + BB_TYPES.map(t => '<label style="display:flex;gap:6px;align-items:center;color:var(--ink);font-size:15px;font-weight:500;border:1px solid var(--line);border-radius:4px;padding:6px 10px"><input type="checkbox" data-bbt="' + esc(t) + '" style="width:18px;min-height:0;margin:0"' + (b.types.includes(t) ? ' checked' : '') + '> ' + esc(t) + '</label>').join('') + '</div></div>' +
+    F('bHome', 'Home base name', b.homeName, 'text') + '<div><p class="hint" style="margin:22px 0 0">Distance is measured from ' + esc(b.homeName) + ' (' + b.home.lat.toFixed(3) + ', ' + b.home.lng.toFixed(3) + ').</p><button class="lnk" type="button" data-act="bbhere">Use the map\u2019s center as home</button></div>' +
+    '</div><div class="acts"><button class="pri" type="button" data-act="savebuybox">Save</button><button type="button" data-act="cancel">Back</button></div></div>';
+}
+function prosHTML() {
+  if (!loaded.prospects) return '<p class="hint">Loading…</p>';
+  const all = openProspects().map(x => ({ x, s: scoreOf(x, true).score })).sort((a, b) => b.s - a.s);
+  if (!all.length) return '<div class="empty"><h2>No prospects yet</h2><p>The nightly parcel scan adds small, older apartment buildings from Utah county records here. Dismissed and added ones drop off the list.</p></div>';
+  const q = ui.f.q.trim().toLowerCase(), list = q ? all.filter(({ x }) => [x.address, x.city, x.county, x.parcelId].join(' ').toLowerCase().includes(q)) : all;
+  return '<div class="listhead"><span>' + list.length.toLocaleString() + ' open prospects, best first</span><button class="lnk" type="button" data-act="buybox">Buy box</button></div>' +
+    list.slice(0, 300).map(({ x, s }) => '<button class="row" type="button" data-pr="' + esc(x.id) + '" style="grid-template-columns:44px minmax(0,1fr) auto"><span>' + scBadge(s) + '</span><span><b>' + esc(x.address || 'Parcel ' + x.parcelId) + '</b><small>' + esc([x.city, (x.county || '').replace(/([a-z])([A-Z])/g, '$1 $2') + ' County'].filter(Boolean).join(', ')) + '</small></span><span class="r">' + esc(x.units) + ' units · ' + esc(x.yearBuilt || '?') + '<br>' + esc(usd(x.value)) + '</span></button>').join('') +
+    (list.length > 300 ? '<p class="hint">Showing the top 300. Search above to find others.</p>' : '');
+}
+
+/* ---------- drive-by: add a property where you're standing ---------- */
+const QUICK_TAGS = ['Vacant', 'Deferred maintenance', 'For lease sign', 'Tired landscaping', 'Boarded up'];
+$('#bHere').onclick = () => {
+  if (!navigator.geolocation) { status('This browser can\u2019t share your location.', 'err'); return }
+  status('Finding your location…');
+  navigator.geolocation.getCurrentPosition(pos => {
+    status(''); const la = pos.coords.latitude, ln = pos.coords.longitude;
+    newProp(la, ln); if ($('#fSource')) $('#fSource').value = 'Drive-by';
+    if (gmap) { gmap.setCenter({ lat: la, lng: ln }); gmap.setZoom(18) }
+  }, err => status('Couldn\u2019t get your location (' + err.message + '). Allow location access for this site and try again.', 'err'), { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 });
+};
 
 /* ---------- outreach: tracker, letters, LOI, mailing list ---------- */
 const OSTAT = ['Not contacted', 'Letter sent', 'Following up', 'Responded', 'Interested', 'Offer sent', 'Not now', 'Not interested', 'Do not contact'];
@@ -756,7 +897,7 @@ function outHTML() {
 function outreachSectionHTML(p) {
   const o = p.outreach || {}, c = owner(p);
   return '<h3>Outreach</h3>' +
-    (c ? '<p class="hint" style="margin:0 0 8px">Owner: <b style="color:var(--ink)">' + esc(c.name || c.company) + '</b>' + (c.address ? ' · ' + esc(c.address) : ' · <span class="due">add a mailing address to this contact</span>') + '</p>' : '<p class="hint" style="margin:0 0 8px"><span class="due">No owner linked.</span> Add the owner as a contact (role Owner) with their mailing address.</p>') +
+    (c ? '<p class="hint" style="margin:0 0 8px">Owner: <b style="color:var(--ink)">' + esc(c.name || c.company) + '</b>' + (c.address ? ' · ' + esc(c.address) : ' · <span class="due">add a mailing address to this contact</span>') + '</p>' : '<p class="hint" style="margin:0 0 8px"><span class="due">No owner linked yet.</span></p><div class="inl" style="margin:0 0 10px"><button type="button" data-act="newowner">Add owner</button>' + (p.parcel && p.parcel.id && p.state === 'UT' ? '<button type="button" data-act="countyrec">County record</button>' : '') + '</div>') +
     '<div class="grid2" style="margin:0"><label>Status<select id="oStatus">' + OSTAT.map(s => '<option' + (s === ostat(p) ? ' selected' : '') + '>' + esc(s) + '</option>').join('') + '</select></label>' +
     '<label>Next touch<input type="date" id="oNext" value="' + esc(o.nextTouch || '') + '"></label></div>' +
     '<p class="hint">' + (o.touches ? o.touches + ' touch' + (o.touches === 1 ? '' : 'es') + ', last on ' + esc(fmtDate(o.lastTouch)) : 'No letters or calls logged yet.') + '</p>' +
