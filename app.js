@@ -1,7 +1,7 @@
 // Deal map: properties, contacts and activity on Google Maps, saved in Firebase.
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-app.js";
 import { getAuth, GoogleAuthProvider, signInWithPopup, signInWithRedirect, onAuthStateChanged, signOut } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-auth.js";
-import { getFirestore, collection, doc, setDoc, deleteDoc, onSnapshot } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js";
+import { getFirestore, collection, doc, setDoc, getDoc, deleteDoc, onSnapshot } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js";
 
 const CFG = window.DEAL_MAP_CONFIG || {};
 const $ = s => document.querySelector(s);
@@ -358,12 +358,12 @@ function renderSum() {
 const body = $('#pbody');
 function renderPanel(force) {
   const a = document.activeElement;
-  if (!force && ['pform', 'cform', 'import', 'letters', 'loi', 'osettings', 'buybox'].includes(ui.view)) return;
+  if (!force && ['pform', 'cform', 'import', 'letters', 'loi', 'psa', 'osettings', 'buybox'].includes(ui.view)) return;
   if (!force && a && body.contains(a) && /INPUT|TEXTAREA|SELECT/.test(a.tagName)) { pending = true; return }
   pending = false;
   $('#tProps').classList.toggle('on', ui.tab === 'props'); $('#tCons').classList.toggle('on', ui.tab === 'contacts'); $('#tOut').classList.toggle('on', ui.tab === 'outreach'); $('#tPros').classList.toggle('on', ui.tab === 'prospects');
   const v = ui.view;
-  body.innerHTML = v === 'prop' ? propHTML() : v === 'contact' ? contactHTML() : v === 'pform' ? pformHTML() : v === 'cform' ? cformHTML() : v === 'import' ? importHTML() : v === 'letters' ? lettersHTML() : v === 'loi' ? loiHTML() : v === 'osettings' ? osettingsHTML() : v === 'buybox' ? buyboxHTML() : ui.tab === 'prospects' ? prosHTML() : ui.tab === 'contacts' ? clistHTML() : ui.tab === 'outreach' ? outHTML() : plistHTML();
+  body.innerHTML = v === 'prop' ? propHTML() : v === 'contact' ? contactHTML() : v === 'pform' ? pformHTML() : v === 'cform' ? cformHTML() : v === 'import' ? importHTML() : v === 'letters' ? lettersHTML() : v === 'loi' ? loiHTML() : v === 'psa' ? psaHTML() : v === 'osettings' ? osettingsHTML() : v === 'buybox' ? buyboxHTML() : ui.tab === 'prospects' ? prosHTML() : ui.tab === 'contacts' ? clistHTML() : ui.tab === 'outreach' ? outHTML() : plistHTML();
   if (v === 'pform') wirePform();
 }
 body.addEventListener('focusout', () => setTimeout(() => { if (pending && !(body.contains(document.activeElement) && /INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName))) renderPanel() }, 0));
@@ -485,7 +485,7 @@ function openContact(id) { ui.from = ui.view === 'prop' ? ui.sel : null; ui.selC
 function newProp(la, ln) { ui.draft = { stage: 'Lead' }; ui.tab = 'props'; go('pform'); if (la != null) placePin(la, ln) }
 function cancelForm() {
   if (ui.view === 'letters') { if (ui.letterBack === 'prop') go('prop'); else { ui.tab = 'outreach'; go('list') } return }
-  if (ui.view === 'loi') { go('prop'); return }
+  if (ui.view === 'loi' || ui.view === 'psa') { go('prop'); return }
   if (ui.view === 'osettings') { ui.tab = 'outreach'; go('list'); return }
   if (ui.view === 'buybox') { go(ui.bbBack === 'prop' ? 'prop' : 'list'); return }
   showTmp(null); ui.picking = false; status(''); const d = ui.draft; ui.draft = null; ui.imp = null;
@@ -929,7 +929,7 @@ function outreachSectionHTML(p) {
     '<div class="grid2" style="margin:0"><label>Status<select id="oStatus">' + OSTAT.map(s => '<option' + (s === ostat(p) ? ' selected' : '') + '>' + esc(s) + '</option>').join('') + '</select></label>' +
     '<label>Next touch<input type="date" id="oNext" value="' + esc(o.nextTouch || '') + '"></label></div>' +
     '<p class="hint">' + (o.touches ? o.touches + ' touch' + (o.touches === 1 ? '' : 'es') + ', last on ' + esc(fmtDate(o.lastTouch)) : 'No letters or calls logged yet.') + '</p>' +
-    '<div class="inl"><button type="button" data-act="ologletter">Log letter sent</button><button type="button" data-act="ologcall">Log call</button><button type="button" data-act="mkletter1">Make letter</button><button type="button" data-act="mkloi">Draft LOI</button></div>';
+    '<div class="inl"><button type="button" data-act="ologletter">Log letter sent</button><button type="button" data-act="ologcall">Log call</button><button type="button" data-act="mkletter1">Make letter</button><button type="button" data-act="mkloi">Draft LOI</button><button type="button" data-act="mkpsa">Fill PSA (land)</button></div>';
 }
 async function logTouch(p, kind, text) {
   const now = new Date().toISOString(), o = { ...(p.outreach || {}) };
@@ -962,6 +962,131 @@ function loiHTML() {
     '<label class="full">Other terms<textarea id="xOther" placeholder="Seller to provide rent roll, leases, 2 years of operating statements and utility bills within 5 days of acceptance.">' + esc(d.other ?? '') + '</textarea></label>' +
     '</div><div class="warn">An LOI is usually non-binding, but have a real estate attorney review yours before you send it, especially the first one.</div>' +
     '<div class="acts"><button class="pri" type="button" data-act="openloi">Open LOI</button><button type="button" data-act="cancel">Back</button></div></div>';
+}
+/* ---------- Utah CCIM PSA (unimproved land): fill the blank form ---------- */
+// The blank form is loaded once from your computer and kept in your private Firestore (settings/formPsaLand),
+// not in this public repo. Positions below are in PDF points from the TOP of each page (US Letter, 612 x 792).
+const PSA_DOC = 'formPsaLand';
+let psaBlank = null; // { b64, name }
+const longDate = s => { if (!s) return ''; const d = new Date(s + 'T12:00:00'); return isNaN(d) ? s : d.toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' }) };
+const PSA_TEXT = { // key: [page, x, underlineTop, maxWidth]
+  refDate: [0, 182, 165, 364], seller: [0, 120, 184, 432], sStreet: [0, 332, 198, 222], sCity: [0, 346, 213, 210], sContact: [0, 297, 227, 258],
+  buyer: [0, 118, 246, 432], bStreet: [0, 332, 261, 222], bCity: [0, 346, 275, 210], bContact: [0, 297, 289, 258],
+  desc: [0, 272, 309, 290], addr: [0, 167, 323, 396], city: [0, 148, 337, 132], county: [0, 328, 337, 93], zip: [0, 477, 337, 72], parcel: [0, 226, 351, 333],
+  deedOther: [0, 472, 428, 72], price: [0, 185, 467, 370], earnest: [0, 237, 486, 108], depOther: [0, 61, 515, 140],
+  ddSeller: [0, 320, 577, 145], ddDue: [0, 320, 597, 145], ddSettle: [0, 320, 616, 145],
+  sAgent: [0, 256, 636, 294], bAgent: [0, 253, 655, 294], titleCo: [0, 270, 675, 278],
+  addOther: [1, 146, 98, 400], expires: [8, 402, 176, 90],
+  bPrint1: [8, 276, 239, 212], bEntity: [8, 58, 347, 195], bEntityType: [8, 158, 406, 285], bSigner: [8, 190, 501, 260], bTitle: [8, 177, 548, 275]
+};
+const PSA_BOX = { // [page, bracket x0, bracket bottom]
+  srcTitle: [0, 118.9, 381.3], srcSurvey: [0, 118.9, 395.6],
+  deedGeneral: [0, 124.9, 429.3], deedSpecial: [0, 274.9, 429.3], deedOther: [0, 421.9, 429.3],
+  polStandard: [0, 172.9, 448.8], polExtended: [0, 314.6, 448.8],
+  emWire: [0, 424.1, 487.8], emCheck: [0, 514.9, 487.8], depBroker: [0, 233.6, 502.1], depTitle: [0, 346.1, 502.1], depOther: [0, 513.4, 502.1],
+  medDo: [0, 229.1, 695.6], medDont: [0, 269.6, 695.6],
+  addAre: [1, 216.4, 43.1], addAreNot: [1, 263.6, 43.1],
+  addSellerFin: [1, 58.9, 85.8], addFinCont: [1, 160.9, 85.8], addAlta: [1, 296.6, 85.8], addAssume: [1, 388.9, 85.8], addOtherBox: [1, 533.6, 85.8]
+};
+function psaDefaults(p) {
+  const c = owner(p), ma = c ? splitAddr(c.address) : null, ent = !!OS.company;
+  return {
+    refDate: today(), seller: c ? (c.company && c.name ? c.company : (c.name || c.company)) : '',
+    sStreet: ma ? ma.street : '', sCity: ma ? [ma.city, [ma.state, ma.zip].filter(Boolean).join(' ')].filter(Boolean).join(', ') : '', sContact: c ? [c.phone, c.email].filter(Boolean).join(', ') : '',
+    buyer: OS.company || OS.name || '', bStreet: OS.street || '', bCity: OS.city || '', bContact: [OS.phone, OS.email].filter(Boolean).join(', '),
+    desc: [p.name && p.name !== p.address ? p.name : '', p.acres ? p.acres + ' acres' : ''].filter(Boolean).join(', ') || 'Unimproved land',
+    addr: p.address || '', city: p.city || '', county: p.county || '', zip: p.zip || '', parcel: (p.parcel && p.parcel.id) || '',
+    src: 'srcTitle', deed: 'deedGeneral', deedOther: '', pol: 'polStandard', price: p.price || '', earnest: '', em: 'emWire', dep: 'depTitle', depOther: '',
+    ddSeller: addDays(10), ddDue: addDays(30), ddSettle: addDays(60), sAgent: '', bAgent: '', titleCo: '', med: 'medDo',
+    adds: [], addOther: '', expires: addDays(3),
+    entity: ent, bEntityType: ent ? 'Utah limited liability company' : '', bSigner: OS.name || '', bTitle: ent ? 'Manager' : ''
+  };
+}
+function psaHTML() {
+  const p = P.get(ui.sel); if (!p) return '<p class="hint">Pick a property first.</p>';
+  const d = { ...psaDefaults(p), ...(p.psa || {}), ...(ui.psa || {}) };
+  const sel = (id, label, cur, opts, full) => '<label' + (full ? ' class="full"' : '') + '>' + label + '<select id="' + id + '">' + opts.map(([v, t]) => '<option value="' + v + '"' + (v === cur ? ' selected' : '') + '>' + t + '</option>').join('') + '</select></label>';
+  const chk = (v, t) => '<label style="display:flex;gap:8px;align-items:center;font-weight:normal"><input type="checkbox" data-add="' + v + '"' + ((d.adds || []).includes(v) ? ' checked' : '') + ' style="width:auto;min-height:0">' + t + '</label>';
+  const blank = psaBlank ? '<p class="hint">Blank form loaded: <b>' + esc(psaBlank.name) + '</b>. <button class="lnk" type="button" data-act="psareload" style="padding:0;min-height:0">Replace it</button></p>'
+    : '<div class="warn" style="margin-bottom:12px"><b>One-time step:</b> choose the blank PSA for Unimproved Land PDF from your computer. It\u2019s kept in your private database, not on your public site.<br><input id="psaFile" type="file" accept="application/pdf" style="margin-top:8px"></div>';
+  return '<div class="form"><h2>Fill PSA: Unimproved Land</h2><p class="hint" style="margin:-8px 0 12px">Utah CCIM form · ' + esc(p.name) + '</p>' + blank + '<div class="grid2">' +
+    '<b class="full" style="font-size:15px">Parties</b>' +
+    F('qRef', 'Reference date', d.refDate, 'date') + '<span></span>' +
+    F('qSeller', 'Seller', d.seller, 'text', { full: 1 }) + F('qSStreet', 'Seller notice street', d.sStreet) + F('qSCity', 'Seller city, state ZIP', d.sCity) + F('qSContact', 'Seller fax / email', d.sContact, 'text', { full: 1 }) +
+    F('qBuyer', 'Buyer (you or your entity)', d.buyer, 'text', { full: 1 }) + F('qBStreet', 'Buyer notice street', d.bStreet) + F('qBCity', 'Buyer city, state ZIP', d.bCity) + F('qBContact', 'Buyer fax / email', d.bContact, 'text', { full: 1 }) +
+    '<b class="full" style="font-size:15px;margin-top:6px">Property</b>' +
+    F('qDesc', 'Name / general description', d.desc, 'text', { full: 1 }) + F('qAddr', 'Address', d.addr, 'text', { full: 1 }) + F('qCity', 'City', d.city) + F('qCounty', 'County', d.county) + F('qZip', 'ZIP', d.zip) + F('qParcel', 'County tax parcel #', d.parcel) +
+    sel('qSrc', 'Legal description from', d.src, [['srcTitle', 'Title commitment'], ['srcSurvey', 'Survey']]) +
+    sel('qDeed', 'Deed', d.deed, [['deedGeneral', 'General warranty deed'], ['deedSpecial', 'Special warranty deed'], ['deedOther', 'Other']]) + F('qDeedOther', 'Other deed (if Other)', d.deedOther) +
+    sel('qPol', 'Title policy', d.pol, [['polStandard', 'Standard coverage'], ['polExtended', 'Extended coverage']]) +
+    '<b class="full" style="font-size:15px;margin-top:6px">Money and dates</b>' +
+    F('qPrice', 'Purchase price ($)', d.price, 'number') + F('qEarnest', 'Earnest money ($)', d.earnest, 'number') +
+    sel('qEm', 'Earnest money form', d.em, [['emWire', 'Wire transfer'], ['emCheck', 'Buyer\u2019s check']]) +
+    sel('qDep', 'Deposited with', d.dep, [['depTitle', 'Title company / escrow agent'], ['depBroker', 'Buyer\u2019s brokerage'], ['depOther', 'Other']]) + F('qDepOther', 'Other depository (if Other)', d.depOther) +
+    F('qDdSeller', 'Seller disclosure deadline', d.ddSeller, 'date') + F('qDdDue', 'Due diligence deadline', d.ddDue, 'date') + F('qDdSettle', 'Settlement deadline', d.ddSettle, 'date') + F('qExpires', 'Offer expires (5 PM MT)', d.expires, 'date') +
+    '<b class="full" style="font-size:15px;margin-top:6px">Agents, title, terms</b>' +
+    F('qSAgent', 'Seller\u2019s agent / brokerage', d.sAgent) + F('qBAgent', 'Buyer\u2019s agent / brokerage', d.bAgent, 'text', { ph: 'None' }) + F('qTitleCo', 'Title company / escrow agent', d.titleCo, 'text', { full: 1 }) +
+    sel('qMed', 'Mediation', d.med, [['medDo', 'Do elect to mediate'], ['medDont', 'Do not elect to mediate']]) +
+    '<div class="full"><span style="font-size:13px">Addenda attached (leave all unchecked for none)</span>' + chk('addSellerFin', 'Seller financing') + chk('addFinCont', 'Financing contingency') + chk('addAlta', 'ALTA survey') + chk('addAssume', 'Assumption of financing') + chk('addOtherBox', 'Other') + '</div>' +
+    F('qAddOther', 'Other addendum name', d.addOther, 'text', { full: 1 }) +
+    '<b class="full" style="font-size:15px;margin-top:6px">Buyer signature block</b>' +
+    sel('qEnt', 'Buying as', d.entity ? 'e' : 'i', [['i', 'An individual'], ['e', 'An entity (LLC, etc.)']], true) +
+    F('qEntType', 'Entity state and type (if entity)', d.bEntityType, 'text', { full: 1, ph: 'Utah limited liability company' }) + F('qSigner', 'Signer name', d.bSigner) + F('qTitle', 'Signer title (if entity)', d.bTitle) +
+    '</div><div class="warn">This fills in the blanks only; the form\u2019s own wording isn\u2019t changed. A signed PSA is a binding contract, so have an attorney or your agent review it before you sign or send it. Signatures and signing dates are left for you.</div>' +
+    '<div class="acts"><button class="pri" type="button" data-act="openpsa">Download filled PSA</button><button type="button" data-act="savepsa">Save terms</button><button type="button" data-act="cancel">Back</button></div></div>';
+}
+function readPsa() {
+  const v = id => ($('#' + id) || {}).value || '';
+  return {
+    refDate: v('qRef'), seller: v('qSeller').trim(), sStreet: v('qSStreet').trim(), sCity: v('qSCity').trim(), sContact: v('qSContact').trim(),
+    buyer: v('qBuyer').trim(), bStreet: v('qBStreet').trim(), bCity: v('qBCity').trim(), bContact: v('qBContact').trim(),
+    desc: v('qDesc').trim(), addr: v('qAddr').trim(), city: v('qCity').trim(), county: v('qCounty').trim(), zip: v('qZip').trim(), parcel: v('qParcel').trim(),
+    src: v('qSrc'), deed: v('qDeed'), deedOther: v('qDeedOther').trim(), pol: v('qPol'), price: v('qPrice'), earnest: v('qEarnest'), em: v('qEm'), dep: v('qDep'), depOther: v('qDepOther').trim(),
+    ddSeller: v('qDdSeller'), ddDue: v('qDdDue'), ddSettle: v('qDdSettle'), expires: v('qExpires'), sAgent: v('qSAgent').trim(), bAgent: v('qBAgent').trim(), titleCo: v('qTitleCo').trim(), med: v('qMed'),
+    adds: [...document.querySelectorAll('[data-add]')].filter(x => x.checked).map(x => x.dataset.add), addOther: v('qAddOther').trim(),
+    entity: v('qEnt') === 'e', bEntityType: v('qEntType').trim(), bSigner: v('qSigner').trim(), bTitle: v('qTitle').trim()
+  };
+}
+async function loadPsaBlank() {
+  if (psaBlank) return psaBlank;
+  try { const s = await getDoc(doc(fdb, 'settings', PSA_DOC)); if (s.exists() && s.data().b64) psaBlank = { b64: s.data().b64, name: s.data().name || 'PSA form' } } catch (x) { }
+  return psaBlank;
+}
+async function savePsaBlank(file) {
+  if (!file || !/pdf$/i.test(file.type || file.name)) { status('Choose the PDF file.', 'err'); return }
+  if (file.size > 700000) { status('That PDF is too large to store (over 700 KB).', 'err'); return }
+  const buf = new Uint8Array(await file.arrayBuffer()); let bin = ''; for (let i = 0; i < buf.length; i += 0x8000) bin += String.fromCharCode.apply(null, buf.subarray(i, i + 0x8000));
+  const b64 = btoa(bin);
+  await setDoc(doc(fdb, 'settings', PSA_DOC), { b64, name: file.name, uploadedAt: new Date().toISOString() });
+  psaBlank = { b64, name: file.name }; flash('Saved the blank form. You won\u2019t need to load it again.');
+}
+async function buildPsa(d) {
+  const { PDFDocument, StandardFonts, rgb } = await import('https://cdn.jsdelivr.net/npm/pdf-lib@1.17.1/+esm');
+  const bytes = Uint8Array.from(atob(psaBlank.b64), ch => ch.charCodeAt(0));
+  const pdf = await PDFDocument.load(bytes), font = await pdf.embedFont(StandardFonts.Helvetica), bold = await pdf.embedFont(StandardFonts.HelveticaBold);
+  const pages = pdf.getPages(), H = pg => pages[pg].getHeight(), ink = rgb(0.05, 0.1, 0.45);
+  const txt = (key, value) => {
+    const s = String(value ?? '').replace(/\s+/g, ' ').trim(); if (!s || !PSA_TEXT[key]) return;
+    const [pg, x, top, w] = PSA_TEXT[key]; if (!pages[pg]) return;
+    let size = 10; while (size > 6 && font.widthOfTextAtSize(s, size) > w) size -= 0.5;
+    pages[pg].drawText(s, { x, y: H(pg) - top + 2.5, size, font, color: ink });
+  };
+  const box = key => { const b = PSA_BOX[key]; if (!b || !pages[b[0]]) return; pages[b[0]].drawText('X', { x: b[1] + 3.6, y: H(b[0]) - b[2] + 3.2, size: 9, font: bold, color: ink }) };
+  // Cover the pre-typed buyer's agent on this copy of the form, so the value below is the only one shown.
+  pages[0].drawRectangle({ x: 250, y: H(0) - 657, width: 90, height: 13, color: rgb(1, 1, 1) });
+  pages[0].drawLine({ start: { x: 251, y: H(0) - 655.4 }, end: { x: 548, y: H(0) - 655.4 }, thickness: 0.6, color: rgb(0, 0, 0) });
+  const usdTxt = n => n === '' || n == null || isNaN(+n) ? '' : Number(n).toLocaleString('en-US', { maximumFractionDigits: 2 });
+  txt('refDate', longDate(d.refDate)); txt('seller', d.seller); txt('sStreet', d.sStreet); txt('sCity', d.sCity); txt('sContact', d.sContact);
+  txt('buyer', d.buyer); txt('bStreet', d.bStreet); txt('bCity', d.bCity); txt('bContact', d.bContact);
+  txt('desc', d.desc); txt('addr', d.addr); txt('city', d.city); txt('county', d.county); txt('zip', d.zip); txt('parcel', d.parcel);
+  box(d.src); box(d.deed); if (d.deed === 'deedOther') txt('deedOther', d.deedOther); box(d.pol);
+  txt('price', usdTxt(d.price)); txt('earnest', usdTxt(d.earnest)); box(d.em); box(d.dep); if (d.dep === 'depOther') txt('depOther', d.depOther);
+  txt('ddSeller', longDate(d.ddSeller)); txt('ddDue', longDate(d.ddDue)); txt('ddSettle', longDate(d.ddSettle));
+  txt('sAgent', d.sAgent); txt('bAgent', d.bAgent || 'None'); txt('titleCo', d.titleCo); box(d.med);
+  const adds = d.adds || []; box(adds.length ? 'addAre' : 'addAreNot'); adds.forEach(box); if (adds.includes('addOtherBox')) txt('addOther', d.addOther);
+  txt('expires', longDate(d.expires));
+  if (d.entity) { txt('bEntity', d.buyer); txt('bEntityType', d.bEntityType); txt('bSigner', d.bSigner); txt('bTitle', d.bTitle) } else txt('bPrint1', d.bSigner || d.buyer);
+  return await pdf.save();
 }
 function osettingsHTML() {
   const o = OS;
@@ -1016,6 +1141,24 @@ async function outreachAction(a, t) {
   if (a === 'ologletter' && p) { t.disabled = true; try { await logTouch(p, 'Letter') } catch (x) { fail(x) } t.disabled = false; return true }
   if (a === 'ologcall' && p) { t.disabled = true; try { await logTouch(p, 'Call') } catch (x) { fail(x) } t.disabled = false; return true }
   if (a === 'mkloi') { ui.loi = null; go('loi'); return true }
+  if (a === 'mkpsa') { ui.psa = null; await loadPsaBlank(); go('psa'); return true }
+  if (a === 'psareload') { ui.psa = readPsa(); psaBlank = null; go('psa'); return true }
+  if ((a === 'savepsa' || a === 'openpsa') && p) {
+    const d = readPsa(); ui.psa = d;
+    const f = $('#psaFile'); if (f && f.files && f.files[0]) { try { await savePsaBlank(f.files[0]) } catch (x) { fail(x); return true } }
+    try { await put('properties', { ...p, psa: d, updatedAt: new Date().toISOString() }) } catch (x) { fail(x); return true }
+    if (a === 'savepsa') { flash('Saved the PSA terms for this property.'); go('psa'); return true }
+    if (!psaBlank) { status('Choose the blank PSA PDF first (top of this form).', 'err'); return true }
+    t.disabled = true;
+    try {
+      const out = await buildPsa(d);
+      const el = document.createElement('a'); el.href = URL.createObjectURL(new Blob([out], { type: 'application/pdf' }));
+      el.download = 'PSA - ' + String(d.addr || p.name || 'property').replace(/[^\w .-]/g, '').trim() + '.pdf'; document.body.appendChild(el); el.click(); el.remove();
+      await put('notes', { id: rid('n'), kind: 'Note', text: 'Filled a PSA (unimproved land): ' + money(num(d.price)) + ', due diligence by ' + longDate(d.ddDue) + ', settlement by ' + longDate(d.ddSettle) + '.', at: new Date().toISOString(), pid: p.id, cid: owner(p) ? owner(p).id : null });
+      flash('Downloaded the filled PSA.'); go('psa');
+    } catch (x) { fail(x) }
+    t.disabled = false; return true;
+  }
   if (a === 'openloi' && p) {
     const d = { buyer: $('#xBuyer').value.trim(), seller: $('#xSeller').value.trim(), price: $('#xPrice').value, earnest: $('#xEarnest').value, dd: $('#xDD').value, close: $('#xClose').value, fin: $('#xFin').value, expire: $('#xExpire').value, other: $('#xOther').value.trim() };
     ui.loi = d;
