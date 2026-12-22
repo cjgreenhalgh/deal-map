@@ -8,7 +8,11 @@ const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
 const STAGES = ['Lead', 'Contacted', 'Interested', 'Underwriting', 'LOI', 'Under contract', 'Closed', 'Dead'];
-const SC = { 'Lead': '#55554f', 'Contacted': '#2f6fdc', 'Interested': '#0e9aa7', 'Underwriting': '#7b4fd6', 'LOI': '#e07b00', 'Under contract': '#d1342b', 'Closed': '#111111', 'Dead': '#b5b5ae' };
+// Stage colors chosen for red-weak (protan) vision: blues, yellows and greys at clearly different
+// lightness, and every pin also carries a letter, so stages never depend on color alone.
+const SC = { 'Lead': '#8c8c8c', 'Contacted': '#7cc4f2', 'Interested': '#1f6fd1', 'Underwriting': '#0a2a66', 'LOI': '#f2c200', 'Under contract': '#8a6a00', 'Closed': '#111111', 'Dead': '#dcdcdc' };
+const SG = { 'Lead': 'L', 'Contacted': 'C', 'Interested': 'I', 'Underwriting': 'U', 'LOI': 'O', 'Under contract': 'K', 'Closed': '✓', 'Dead': '×' };
+const lightBg = c => { const n = parseInt(String(c).slice(1), 16); return ((n >> 16) * 299 + ((n >> 8) & 255) * 587 + (n & 255) * 114) / 1000 > 150 };
 const TYPES = ['Self Storage', 'Industrial', 'Flex', 'Retail', 'Office', 'Land', 'Multifamily', 'Mixed use', 'Hospitality', 'Other'];
 const ROLES = ['Owner', 'Broker', 'Tenant', 'Lender', 'Attorney', 'Other'];
 const KINDS = ['Call', 'Email', 'Text', 'Meeting', 'Note'];
@@ -132,8 +136,8 @@ function fitPins() {
 $('#bFit').onclick = fitPins;
 
 function pinEl(color, selected, glyph) {
-  const pin = new Pin({ background: color, borderColor: selected ? '#ffe600' : 'rgba(0,0,0,.35)', glyphColor: '#ffffff', scale: selected ? 1.35 : 1 });
-  if (glyph) pin.glyph = glyph;
+  const pin = new Pin({ background: color, borderColor: selected ? '#111111' : 'rgba(0,0,0,.45)', glyphColor: lightBg(color) ? '#111111' : '#ffffff', scale: selected ? 1.4 : 1.1 });
+  if (glyph) { const g = document.createElement('span'); g.textContent = glyph; Object.assign(g.style, { font: '800 13px "Hanken Grotesk",sans-serif', color: lightBg(color) ? '#111' : '#fff' }); pin.glyph = g }
   return pin.element || pin;
 }
 function renderPins() {
@@ -145,7 +149,7 @@ function renderPins() {
     const old = pinMarkers.get(id);
     if (old && old._k === key) continue;
     if (old) old.map = null;
-    const m = new Marker({ position: { lat: p.lat, lng: p.lng }, title: p.name + (p.city ? ' · ' + p.city : ''), content: pinEl(SC[p.stage] || SC.Lead, sel), zIndex: sel ? 1000 : 1, gmpClickable: true });
+    const m = new Marker({ position: { lat: p.lat, lng: p.lng }, title: p.name + (p.city ? ' · ' + p.city : ''), content: pinEl(SC[p.stage] || SC.Lead, sel, SG[p.stage] || 'L'), zIndex: sel ? 1000 : 1, gmpClickable: true });
     m._k = key; m.addListener('click', () => openProp(id, false));
     pinMarkers.set(id, m);
   }
@@ -298,7 +302,7 @@ function showFound(place, noZoom) {
   const pre = { name: isAddr ? (c.address || name) : name, address: c.address || (place.formattedAddress || '').split(',')[0], city: c.city, state: c.state, zip: c.zip, county: c.county, lat, lng, phone: place.nationalPhoneNumber || '', website: place.websiteURI || '', source: 'Google Maps search' };
   if (!noZoom) { gmap.panTo({ lat, lng }); if (gmap.getZoom() < 15) gmap.setZoom(16) }
   if (searchMarker) searchMarker.map = null;
-  searchMarker = new Marker({ map: gmap, position: { lat, lng }, content: pinEl('#ffe600', false), zIndex: 2000, gmpClickable: true });
+  searchMarker = new Marker({ map: gmap, position: { lat, lng }, content: pinEl('#ffffff', false, '★'), zIndex: 2000, gmpClickable: true });
   const dupe = nearDupe(lat, lng);
   const el = document.createElement('div'); el.className = 'iw';
   const b = document.createElement('b'); b.textContent = name; el.appendChild(b);
@@ -328,7 +332,7 @@ function filtered() {
 function sorted(list) { const s = ui.sort; if (s === 'score') { const m = new Map(list.map(p => [p.id, scoreOf(p, false).score])); return list.sort((a, b) => m.get(b.id) - m.get(a.id)) } return list.sort((a, b) => s === 'name' ? (a.name || '').localeCompare(b.name || '') : s === 'follow' ? (a.followUp || '9999').localeCompare(b.followUp || '9999') : s === 'stage' ? STAGES.indexOf(a.stage) - STAGES.indexOf(b.stage) : (b.updatedAt || '').localeCompare(a.updatedAt || '')) }
 function renderPipe() {
   const counts = {}; for (const p of P.values()) counts[p.stage] = (counts[p.stage] || 0) + 1;
-  $('#pipe').innerHTML = STAGES.map(s => '<button type="button" data-s="' + esc(s) + '" style="--c:' + SC[s] + '" class="' + (ui.f.stage === s ? 'on' : '') + '" aria-pressed="' + (ui.f.stage === s) + '"><b>' + (counts[s] || 0) + '</b><span>' + esc(s) + '</span></button>').join('');
+  $('#pipe').innerHTML = STAGES.map(s => '<button type="button" data-s="' + esc(s) + '" style="--c:' + SC[s] + '" class="' + (ui.f.stage === s ? 'on' : '') + '" aria-pressed="' + (ui.f.stage === s) + '"><b>' + (counts[s] || 0) + '</b><span>' + esc(SG[s]) + ' · ' + esc(s) + '</span></button>').join('');
 }
 $('#pipe').onclick = e => { const b = e.target.closest('button'); if (!b) return; ui.f.stage = ui.f.stage === b.dataset.s ? '' : b.dataset.s; ui.view = 'list'; ui.tab = 'props'; refresh(); renderPanel(true) };
 function renderFilters() {
@@ -437,7 +441,7 @@ function wirePform() {
 function showTmp(la, ln) {
   if (tmpPin) { tmpPin.map = null; tmpPin = null }
   if (la == null || !gmap || !Marker) return;
-  tmpPin = new Marker({ map: gmap, position: { lat: la, lng: ln }, content: pinEl('#ffe600', true), zIndex: 3000 });
+  tmpPin = new Marker({ map: gmap, position: { lat: la, lng: ln }, content: pinEl('#ffffff', true, '+'), zIndex: 3000 });
 }
 function placePin(la, ln, fromPaste) {
   ui.picking = false; status('');
@@ -547,10 +551,10 @@ body.addEventListener('click', async e => {
   }
   if (a === 'doimport') { runImport(t); return }
   if (a === 'buybox') { ui.bbBack = ui.view; go('buybox'); return }
-  if (a === 'bbhere') { if (gmap) { const c = gmap.getCenter(); BB = { ...BB, home: { lat: c.lat(), lng: c.lng() } }; const keep = { max: $('#bMax').value, miles: $('#bMiles').value, name: $('#bHome').value }; renderPanel(true); $('#bMax').value = keep.max; $('#bMiles').value = keep.miles; $('#bHome').value = keep.name } return }
+  if (a === 'bbhere') { if (gmap) { const c = gmap.getCenter(); BB = { ...BB, home: { lat: c.lat(), lng: c.lng() } }; const keep = { max: $('#bMax').value, miles: $('#bMiles').value, name: $('#bHome').value, min: $('#bMin').value, dots: $('#bDots').value }; renderPanel(true); $('#bMax').value = keep.max; $('#bMiles').value = keep.miles; $('#bHome').value = keep.name; $('#bMin').value = keep.min; $('#bDots').value = keep.dots } return }
   if (a === 'savebuybox') {
     const types = [...body.querySelectorAll('[data-bbt]')].filter(i => i.checked).map(i => i.dataset.bbt);
-    const nb = { maxPrice: num($('#bMax').value) || 1000000, maxMiles: num($('#bMiles').value) || 60, types, homeName: $('#bHome').value.trim() || 'Home', home: bb().home, updatedAt: new Date().toISOString() };
+    const nb = { maxPrice: num($('#bMax').value) || 1000000, maxMiles: num($('#bMiles').value) || 60, minScore: Math.max(0, Math.min(100, num($('#bMin').value) ?? 60)), maxDots: Math.max(25, Math.min(2000, num($('#bDots').value) || 300)), types, homeName: $('#bHome').value.trim() || 'Home', home: bb().home, updatedAt: new Date().toISOString() };
     try { await setDoc(doc(fdb, 'settings', 'buybox'), nb); BB = nb; flash('Buy box saved. Scores updated.'); prospectKey = ''; renderProspects(); go(ui.bbBack === 'prop' ? 'prop' : 'list') } catch (x) { fail(x) } return
   }
   if (a === 'countyrec') { const p = ui.view === 'pform' ? ui.draft : P.get(ui.sel); if (p && p.parcel) openCounty(p.county, p.parcel.id); return }
@@ -661,21 +665,33 @@ function setupProspects(btnCss) {
   renderProspects();
 }
 const openProspects = () => [...PR.values()].filter(x => x.status !== 'dismissed' && x.status !== 'added' && typeof x.lat === 'number');
-const scoreColor = n => n >= 70 ? '#4c1d95' : n >= 55 ? '#7b4fd6' : '#b9a3ec';
+// Only prospects that fit the buy box (distance, price) and score at least minScore, best first, capped.
+function bestProspects() {
+  const b = bb(), out = [];
+  for (const x of openProspects()) {
+    if (x.value && x.value > b.maxPrice) continue;
+    if (dist(b.home.lat, b.home.lng, x.lat, x.lng) / 1609.34 > b.maxMiles) continue;
+    const s = scoreOf(x, true).score; if (s >= b.minScore) out.push({ x, s });
+  }
+  out.sort((a, c) => c.s - a.s);
+  return { list: out.slice(0, b.maxDots), total: out.length, all: openProspects().length };
+}
+const scoreColor = n => n >= 70 ? '#08306b' : n >= 55 ? '#2b7bc4' : '#a9d3f0';
 function renderProspects() {
   if (!prospectBtn || !gmap || !Marker) return;
-  const list = openProspects();
-  prospectBtn.textContent = 'Prospects' + (list.length ? ' (' + list.length.toLocaleString() + ')' : '');
-  prospectBtn.style.background = prospectsOn ? '#e9ddff' : '#fff';
+  const best = bestProspects(), list = best.list.map(r => r.x);
+  prospectBtn.textContent = 'Prospects' + (best.total ? ' (' + (best.total > list.length ? 'top ' + list.length : list.length) + ')' : '');
+  prospectBtn.title = best.total + ' prospects fit your buy box and score ' + bb().minScore + '+ (of ' + best.all + ' found). The map shows the best ' + list.length + '.';
+  prospectBtn.style.background = prospectsOn ? '#cfe6fb' : '#fff';
   prospectBtn.setAttribute('aria-pressed', String(prospectsOn));
-  if (!prospectCluster && window.markerClusterer) prospectCluster = new markerClusterer.MarkerClusterer({ map: gmap, renderer: clusterRenderer('#7b4fd6') });
+  if (!prospectCluster && window.markerClusterer) prospectCluster = new markerClusterer.MarkerClusterer({ map: gmap, renderer: clusterRenderer('#2b7bc4') });
   const key = prospectsOn + '|' + list.length + '|' + JSON.stringify(BB) + '|' + list.reduce((a, x) => a + String(x.hash || x.id).length, 0);
   if (key === prospectKey) return; prospectKey = key;
   if (prospectCluster) prospectCluster.clearMarkers();
   (renderProspects.loose || []).forEach(m => m.map = null); renderProspects.loose = [];
   if (!prospectsOn) return;
-  const ms = list.map(x => {
-    const sc = scoreOf(x, true).score, d = document.createElement('div'), z = 12 + Math.round(sc / 20) * 2;
+  const ms = best.list.map(({ x, s: sc }) => {
+    const d = document.createElement('div'), z = 12 + Math.round(sc / 20) * 2;
     Object.assign(d.style, { width: z + 'px', height: z + 'px', borderRadius: '50%', background: scoreColor(sc), border: '2px solid #fff', boxShadow: '0 0 0 1px rgba(0,0,0,.25)', cursor: 'pointer' });
     const m = new Marker({ position: { lat: x.lat, lng: x.lng }, content: d, title: (x.address || 'Parcel') + ' · score ' + sc, zIndex: sc, gmpClickable: true });
     m.addListener('click', () => showProspect(x.id));
@@ -689,7 +705,7 @@ function showProspect(id, latLng) {
   const b = document.createElement('b'); b.textContent = x.address || 'Parcel ' + x.parcelId; el.appendChild(b);
   const sm = document.createElement('small'); sm.textContent = [x.city, (x.county || '').replace(/([a-z])([A-Z])/g, '$1 $2') + ' County', 'UT'].filter(Boolean).join(', '); el.appendChild(sm);
   const tag = document.createElement('div'); tag.textContent = x.units + ' units · built ' + (x.yearBuilt || '?');
-  Object.assign(tag.style, { background: '#e9ddff', color: '#2a1260', padding: '2px 6px', fontSize: '13px', fontWeight: '600', margin: '0 0 6px', display: 'inline-block' }); el.appendChild(tag);
+  Object.assign(tag.style, { background: '#cfe6fb', color: '#08306b', padding: '2px 6px', fontSize: '13px', fontWeight: '600', margin: '0 0 6px', display: 'inline-block' }); el.appendChild(tag);
   const dl = document.createElement('div'); Object.assign(dl.style, { display: 'grid', gridTemplateColumns: 'auto 1fr', gap: '2px 10px', fontSize: '13.5px', margin: '0 0 8px' });
   const rows = [['County value', usd(x.value)], ['Value per unit', usd(x.valuePerUnit)], ['Building SF', x.sf ? Number(x.sf).toLocaleString() : ''], ['Effective year', x.effYearBuilt && x.effYearBuilt !== x.yearBuilt ? x.effYearBuilt : ''], ['Floors', x.floors || ''], ['Acres', x.acres ? Number(x.acres).toFixed(2) : ''], ['Class', x.propClass], ['Construction', x.construction], ['Parcel ID', x.parcelId]];
   for (const [k, v] of rows) { if (!v) continue; const a = document.createElement('span'); a.textContent = k; a.style.color = '#666'; const c = document.createElement('span'); c.textContent = v; dl.append(a, c) }
@@ -733,7 +749,7 @@ async function openCounty(county, parcelId) {
 
 /* ---------- buy box and deal score ---------- */
 const BB_TYPES = ['2–4 units', '5–20 units', 'Self storage', 'Small retail / flex'];
-const BB_DEFAULT = { maxPrice: 1000000, maxMiles: 60, types: BB_TYPES, home: { lat: 40.6105, lng: -111.887 }, homeName: 'Midvale' };
+const BB_DEFAULT = { maxPrice: 1000000, maxMiles: 60, minScore: 60, maxDots: 300, types: BB_TYPES, home: { lat: 40.6105, lng: -111.887 }, homeName: 'Midvale' };
 const bb = () => ({ ...BB_DEFAULT, ...BB, home: { ...BB_DEFAULT.home, ...(BB.home || {}) } });
 function catOf(type, units) {
   const t = String(type || '').toLowerCase();
@@ -780,16 +796,17 @@ function buyboxHTML() {
   const b = bb();
   return '<div class="form"><h2>Your buy box</h2><p class="hint" style="margin:-8px 0 12px">Every property and prospect gets a 0–100 deal score from these. Price 25, distance 20, older building 15, type 10, value per unit 10, tired owner 10, poorly run or vacant 10.</p><div class="grid2">' +
     F('bMax', 'Max price ($)', b.maxPrice, 'number') + F('bMiles', 'Max distance (miles)', b.maxMiles, 'number') +
+    F('bMin', 'Show prospects scoring at least', b.minScore, 'number') + F('bDots', 'Most prospects to show at once', b.maxDots, 'number') +
     '<div class="full"><b style="font-size:15px">Property types you buy</b><div class="qtags" style="margin-top:6px">' + BB_TYPES.map(t => '<label style="display:flex;gap:6px;align-items:center;color:var(--ink);font-size:15px;font-weight:500;border:1px solid var(--line);border-radius:4px;padding:6px 10px"><input type="checkbox" data-bbt="' + esc(t) + '" style="width:18px;min-height:0;margin:0"' + (b.types.includes(t) ? ' checked' : '') + '> ' + esc(t) + '</label>').join('') + '</div></div>' +
     F('bHome', 'Home base name', b.homeName, 'text') + '<div><p class="hint" style="margin:22px 0 0">Distance is measured from ' + esc(b.homeName) + ' (' + b.home.lat.toFixed(3) + ', ' + b.home.lng.toFixed(3) + ').</p><button class="lnk" type="button" data-act="bbhere">Use the map\u2019s center as home</button></div>' +
     '</div><div class="acts"><button class="pri" type="button" data-act="savebuybox">Save</button><button type="button" data-act="cancel">Back</button></div></div>';
 }
 function prosHTML() {
   if (!loaded.prospects) return '<p class="hint">Loading…</p>';
-  const all = openProspects().map(x => ({ x, s: scoreOf(x, true).score })).sort((a, b) => b.s - a.s);
-  if (!all.length) return '<div class="empty"><h2>No prospects yet</h2><p>The nightly parcel scan adds small, older apartment buildings from Utah county records here. Dismissed and added ones drop off the list.</p></div>';
+  const best = bestProspects(), all = best.list;
+  if (!best.all) return '<div class="empty"><h2>No prospects yet</h2><p>The nightly parcel scan adds small, older apartment buildings from Utah county records here. Dismissed and added ones drop off the list.</p></div>';
   const q = ui.f.q.trim().toLowerCase(), list = q ? all.filter(({ x }) => [x.address, x.city, x.county, x.parcelId].join(' ').toLowerCase().includes(q)) : all;
-  return '<div class="listhead"><span>' + list.length.toLocaleString() + ' open prospects, best first</span><button class="lnk" type="button" data-act="buybox">Buy box</button></div>' +
+  return (!all.length ? '<p class="hint">None of the ' + best.all.toLocaleString() + ' prospects fit your buy box at a score of ' + bb().minScore + '+. Lower the minimum score in your buy box.</p>' : '') + '<div class="listhead"><span>' + (best.total > all.length ? 'Top ' + all.length + ' of ' : '') + best.total.toLocaleString() + ' that fit your buy box (score ' + bb().minScore + '+), best first</span><button class="lnk" type="button" data-act="buybox">Buy box</button></div>' +
     list.slice(0, 300).map(({ x, s }) => '<button class="row" type="button" data-pr="' + esc(x.id) + '" style="grid-template-columns:44px minmax(0,1fr) auto"><span>' + scBadge(s) + '</span><span><b>' + esc(x.address || 'Parcel ' + x.parcelId) + '</b><small>' + esc([x.city, (x.county || '').replace(/([a-z])([A-Z])/g, '$1 $2') + ' County'].filter(Boolean).join(', ')) + '</small></span><span class="r">' + esc(x.units) + ' units · ' + esc(x.yearBuilt || '?') + '<br>' + esc(usd(x.value)) + '</span></button>').join('') +
     (list.length > 300 ? '<p class="hint">Showing the top 300. Search above to find others.</p>' : '');
 }
