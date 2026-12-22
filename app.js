@@ -105,7 +105,7 @@ async function loadMap() {
     const opts = { center: { lat: 42.6, lng: -112.6 }, zoom: 7, mapId: CFG.mapId || 'DEMO_MAP_ID', mapTypeControl: true, mapTypeControlOptions: { position: google.maps.ControlPosition.TOP_RIGHT }, streetViewControl: true, fullscreenControl: true, clickableIcons: true, gestureHandling: 'greedy' };
     if (google.maps.ColorScheme) opts.colorScheme = google.maps.ColorScheme.FOLLOW_SYSTEM;
     gmap = new Map($('#map'), opts);
-    infoWin = new InfoWindow();
+    infoWin = new InfoWindow({ headerDisabled: true });
     // put "Fit pins" in Google's own control row so it never covers Map/Satellite
     const fit = $('#bFit');
     Object.assign(fit.style, { margin: '10px', background: '#fff', color: '#111', border: '0', borderRadius: '2px', boxShadow: 'rgba(0,0,0,.3) 0 1px 4px -1px', height: '40px', minHeight: '40px', padding: '0 14px', fontSize: '15px', fontWeight: '500', cursor: 'pointer' });
@@ -266,7 +266,7 @@ function showParcel(f, latLng) {
     ui.tab = 'props'; go('pform'); showTmp(lat, lng);
   };
   el.appendChild(btn);
-  infoWin.setContent(el); infoWin.setPosition(latLng); infoWin.open({ map: gmap });
+  infoWin.setContent(withClose(el)); infoWin.setPosition(latLng); infoWin.open({ map: gmap });
 }
 
 /* place search on the map */
@@ -312,8 +312,17 @@ function showFound(place, noZoom) {
   else { btn.textContent = 'Add to Deal map'; btn.onclick = () => { infoWin.close(); clearFound(); ui.draft = { stage: 'Lead', ...pre }; ui.tab = 'props'; go('pform'); showTmp(lat, lng) } }
   el.appendChild(btn);
   if (dupe) { const n = document.createElement('small'); n.style.margin = '8px 0 0'; n.textContent = 'Already on your map.'; el.appendChild(n) }
-  infoWin.setContent(el); infoWin.open({ map: gmap, anchor: searchMarker });
+  infoWin.setContent(withClose(el)); infoWin.open({ map: gmap, anchor: searchMarker });
   searchMarker.addListener('click', () => infoWin.open({ map: gmap, anchor: searchMarker }));
+}
+// Every map popup gets a close (✕) button in its top-right corner.
+function withClose(el) {
+  const wrap = document.createElement('div'); wrap.style.position = 'relative'; wrap.style.paddingTop = '6px';
+  const x = document.createElement('button'); x.type = 'button'; x.textContent = '✕'; x.setAttribute('aria-label', 'Close');
+  Object.assign(x.style, { position: 'absolute', top: '-4px', right: '-6px', width: '36px', height: '36px', minHeight: '36px', padding: '0', border: '0', background: 'transparent', color: '#111', font: '700 20px/1 "Hanken Grotesk",sans-serif', cursor: 'pointer' });
+  x.onclick = () => infoWin.close();
+  el.style.paddingRight = '28px';
+  wrap.append(el, x); return wrap;
 }
 function clearFound() { if (searchMarker) { searchMarker.map = null; searchMarker = null } }
 
@@ -457,7 +466,7 @@ function placePin(la, ln, fromPaste) {
   if (fromPaste && gmap) { gmap.panTo({ lat: la, lng: ln }); if (gmap.getZoom() < 15) gmap.setZoom(16) }
   else if (innerWidth <= 860) $('#panel').scrollIntoView({ behavior: 'smooth' });
 }
-addEventListener('keydown', e => { if (e.key === 'Escape' && ui.picking) { ui.picking = false; status('') } });
+addEventListener('keydown', e => { if (e.key === 'Escape') { if (ui.picking) { ui.picking = false; status('') } else if (infoWin) infoWin.close() } });
 
 function cformHTML() {
   const c = ui.draft || {};
@@ -670,6 +679,8 @@ function bestProspects() {
   const b = bb(), out = [];
   for (const x of openProspects()) {
     if (x.value && x.value > b.maxPrice) continue;
+    if (!x.value || x.value < 50000 || (x.valuePerUnit && x.valuePerUnit < 20000)) continue; // bad county record
+    if (/office|retail|industrial/i.test(x.propClass || '')) continue; // not an apartment building
     if (dist(b.home.lat, b.home.lng, x.lat, x.lng) / 1609.34 > b.maxMiles) continue;
     const s = scoreOf(x, true).score; if (s >= b.minScore) out.push({ x, s });
   }
@@ -728,7 +739,7 @@ function showProspect(id, latLng) {
   Object.assign(no.style, { background: '#fff', color: '#111', borderColor: '#bbb' });
   no.onclick = async () => { infoWin.close(); try { await setDoc(doc(fdb, 'prospects', x.id), { status: 'dismissed' }, { merge: true }) } catch (e) { fail(e) } };
   row.append(add, no); el.appendChild(row);
-  infoWin.setContent(el); infoWin.setPosition(latLng || { lat: x.lat, lng: x.lng }); infoWin.open({ map: gmap });
+  infoWin.setContent(withClose(el)); infoWin.setPosition(latLng || { lat: x.lat, lng: x.lng }); infoWin.open({ map: gmap });
 }
 
 /* ---------- county records (owner lookup) ---------- */
